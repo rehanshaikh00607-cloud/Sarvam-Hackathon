@@ -10,6 +10,7 @@ from backend.app.schemas import (
     ReminderResponse,
     ReminderUpdate,
     normalize_remind_at_to_utc,
+    normalize_timezone_name,
 )
 from backend.app.services import sarvam_service
 
@@ -71,6 +72,7 @@ def interpret_reminder(payload: ReminderInterpretRequest) -> ReminderInterpretRe
 
     tz_label = (raw.timezone or payload.timezone_name or "").strip() or "UTC"
     try:
+        tz_label = normalize_timezone_name(tz_label)
         remind_at_utc = normalize_remind_at_to_utc(raw.remind_at_local, tz_label)
     except ValueError:
         return ReminderInterpretResponse(

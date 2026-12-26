@@ -40,7 +40,7 @@ jobs:
         run: npm --prefix frontend ci --no-audit --no-fund
 
       - name: Run frontend tests
-        run: node --test frontend/tests/exportFormats.test.ts frontend/tests/reminderNotifications.test.ts
+        run: node --test frontend/tests/exportFormats.test.ts frontend/tests/reminderNotifications.test.ts frontend/tests/activityReceipts.test.ts
 
       - name: Build production frontend
         run: npm --prefix frontend run build
@@ -84,6 +84,7 @@ jobs:
             test ! -f /app/.env
             test ! -f /app/backend/doit_ai.db
             test "$(id -u)" -ne 0
+            python -c "from zoneinfo import ZoneInfo; ZoneInfo('Asia/Calcutta'); ZoneInfo('Asia/Kolkata')"
             echo "Image verification passed as non-root uid=$(id -u)."
           '
 

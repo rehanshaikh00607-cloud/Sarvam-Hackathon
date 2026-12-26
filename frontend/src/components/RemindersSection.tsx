@@ -41,7 +41,8 @@ function pad2(value: number): string {
 
 function getBrowserTimezone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    return tz === "Asia/Calcutta" ? "Asia/Kolkata" : tz;
   } catch {
     return "UTC";
   }

@@ -4,3 +4,4 @@ httpx
 sarvamai
 pydantic
 psycopg[binary]
+tzdata

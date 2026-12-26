@@ -9,6 +9,13 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
+import {
+  ReceiptItem,
+  mapCalendarReceipt,
+  mapDocumentReceipt,
+  mapEmailReceipt,
+  mapResearchReceipt,
+} from "../utils/receiptMapping.ts";
 
 interface WorkflowStepSummary {
   id: number;
@@ -25,15 +32,6 @@ interface WorkflowSummary {
   updated_at: string;
   completed_at: string | null;
   steps: WorkflowStepSummary[];
-}
-
-interface ReceiptItem {
-  key: string;
-  domain: "documents" | "email" | "research" | "calendar";
-  action: string;
-  status: string;
-  summary: string;
-  created_at: string;
 }
 
 function formatDate(value: string): string {
@@ -177,53 +175,25 @@ export function ActivityHistoryView() {
       if (docRes.ok) {
         const docs = await docRes.json();
         for (const r of docs) {
-          merged.push({
-            key: `doc-${r.id}`,
-            domain: "documents",
-            action: r.action || "document",
-            status: r.status || "unknown",
-            summary: r.message || r.title || `Document #${r.document_id ?? r.id}`,
-            created_at: r.created_at,
-          });
+          merged.push(mapDocumentReceipt(r));
         }
       }
       if (emailRes.ok) {
         const emails = await emailRes.json();
         for (const r of emails) {
-          merged.push({
-            key: `email-${r.id}`,
-            domain: "email",
-            action: r.action || "email",
-            status: r.status || "unknown",
-            summary: r.message || r.subject || `Email Draft #${r.draft_id ?? r.id}`,
-            created_at: r.created_at,
-          });
+          merged.push(mapEmailReceipt(r));
         }
       }
       if (resRes.ok) {
         const research = await resRes.json();
         for (const r of research) {
-          merged.push({
-            key: `research-${r.id}`,
-            domain: "research",
-            action: r.action || "research",
-            status: r.status || "unknown",
-            summary: r.message || r.query || `Research #${r.research_id ?? r.id}`,
-            created_at: r.created_at,
-          });
+          merged.push(mapResearchReceipt(r));
         }
       }
       if (calRes.ok) {
         const cal = await calRes.json();
         for (const r of cal) {
-          merged.push({
-            key: `calendar-${r.id}`,
-            domain: "calendar",
-            action: r.action || "calendar",
-            status: r.status || "unknown",
-            summary: r.message || r.title || `Calendar #${r.event_id ?? r.id}`,
-            created_at: r.created_at,
-          });
+          merged.push(mapCalendarReceipt(r));
         }
       }
 

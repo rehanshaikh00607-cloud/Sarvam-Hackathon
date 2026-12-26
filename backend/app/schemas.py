@@ -1053,9 +1053,37 @@ ReminderSource = Literal["manual", "ai_interpret", "workflow"]
 ReminderFilter = Literal["all", "upcoming", "overdue", "due", "completed", "dismissed"]
 
 
+_TIMEZONE_ALIASES: dict[str, str] = {
+    "asia/calcutta": "Asia/Kolkata",
+    "asia/katmandu": "Asia/Kathmandu",
+    "asia/saigon": "Asia/Ho_Chi_Minh",
+    "asia/rangoon": "Asia/Yangon",
+    "europe/kiev": "Europe/Kyiv",
+    "us/eastern": "America/New_York",
+    "us/central": "America/Chicago",
+    "us/mountain": "America/Denver",
+    "us/pacific": "America/Los_Angeles",
+}
+
+
+def normalize_timezone_name(timezone_name: str) -> str:
+    """Normalize legacy IANA timezone aliases and validate via ZoneInfo."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    tz_clean = timezone_name.strip()
+    if not tz_clean:
+        raise ValueError("timezone must not be empty.")
+    canonical = _TIMEZONE_ALIASES.get(tz_clean.lower(), tz_clean)
+    try:
+        ZoneInfo(canonical)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"Unknown timezone '{tz_clean}'.") from exc
+    return canonical
+
+
 def normalize_remind_at_to_utc(value: str, timezone_name: str | None = None) -> str:
     """Validate a reminder timestamp (supporting IANA DST zones or explicit offsets) and return UTC ISO."""
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from zoneinfo import ZoneInfo
 
     cleaned = value.strip()
     if not cleaned:
@@ -1068,17 +1096,18 @@ def normalize_remind_at_to_utc(value: str, timezone_name: str | None = None) -> 
     if timezone_name and timezone_name.strip():
         tz_clean = timezone_name.strip()
         try:
-            iana_tz = ZoneInfo(tz_clean)
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=iana_tz)
-            else:
-                # Re-interpret wall time if naive, or convert if already aware
-                parsed = parsed.astimezone(iana_tz)
-        except ZoneInfoNotFoundError:
+            canonical_tz = normalize_timezone_name(tz_clean)
+        except ValueError as exc:
             if parsed.tzinfo is None:
                 raise ValueError(
                     f"Unknown timezone '{tz_clean}' and remind_at has no UTC offset."
-                )
+                ) from exc
+            raise
+        iana_tz = ZoneInfo(canonical_tz)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=iana_tz)
+        else:
+            parsed = parsed.astimezone(iana_tz)
     elif parsed.tzinfo is None:
         raise ValueError("remind_at must include a timezone offset or IANA timezone.")
 
@@ -1106,6 +1135,16 @@ class ReminderInterpretRequest(BaseModel):
     def validate_local_now(cls, value: str) -> str:
         parse_tz_aware_iso(value, "local_now")
         return value.strip()
+
+    @field_validator("timezone_name")
+    @classmethod
+    def normalize_tz_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return normalize_timezone_name(cleaned)
 
 
 class ReminderInterpretModelOutput(BaseModel):
@@ -1159,6 +1198,11 @@ class ReminderCreate(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
+    @field_validator("timezone")
+    @classmethod
+    def validate_and_normalize_timezone(cls, value: str) -> str:
+        return normalize_timezone_name(value)
+
     @model_validator(mode="after")
     def normalize_utc(self) -> "ReminderCreate":
         self.remind_at = normalize_remind_at_to_utc(self.remind_at, self.timezone)
@@ -1182,6 +1226,13 @@ class ReminderUpdate(BaseModel):
         if not cleaned:
             raise ValueError("title must not be empty.")
         return cleaned
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_and_normalize_timezone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_timezone_name(value)
 
 
 class ReminderResponse(BaseModel):

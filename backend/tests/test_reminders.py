@@ -304,6 +304,96 @@ class RemindersTests(unittest.TestCase):
             [r["id"] for r in due.json()], [r_past["id"], r_exact["id"]]
         )
 
+    def test_step_24_1_asia_calcutta_alias_normalization_and_dst_conversion(self) -> None:
+        # 1. Exact Step 24.1 failure reproduction: naive local datetime + Asia/Calcutta
+        r_calcutta = self.client.post(
+            "/api/reminders",
+            json={
+                "title": "Step 24.1 Live Prod QA Reminder",
+                "remind_at": "2026-12-27T09:00",
+                "timezone": "Asia/Calcutta",
+                "source": "ai_interpret",
+            },
+        )
+        self.assertEqual(r_calcutta.status_code, 201, r_calcutta.text)
+        body = r_calcutta.json()
+        self.assertEqual(body["timezone"], "Asia/Kolkata")
+        self.assertEqual(body["remind_at_utc"], "2026-12-27T03:30:00+00:00")
+
+        # 2. Canonical Asia/Kolkata works identically
+        r_kolkata = self.client.post(
+            "/api/reminders",
+            json={
+                "title": "Canonical Kolkata Reminder",
+                "remind_at": "2026-12-27T09:00",
+                "timezone": "Asia/Kolkata",
+                "source": "manual",
+            },
+        )
+        self.assertEqual(r_kolkata.status_code, 201)
+        self.assertEqual(r_kolkata.json()["remind_at_utc"], "2026-12-27T03:30:00+00:00")
+
+        # 3. Valid unrelated timezone with DST (EDT -04:00 in July vs EST -05:00 in Dec)
+        r_dst_summer = self.client.post(
+            "/api/reminders",
+            json={
+                "title": "NY Summer",
+                "remind_at": "2026-07-15T10:00",
+                "timezone": "America/New_York",
+            },
+        )
+        self.assertEqual(r_dst_summer.status_code, 201)
+        self.assertEqual(r_dst_summer.json()["remind_at_utc"], "2026-07-15T14:00:00+00:00")
+
+        # 4. Invalid timezone rejected with 422 (never silently substitutes UTC)
+        r_invalid = self.client.post(
+            "/api/reminders",
+            json={
+                "title": "Bad TZ",
+                "remind_at": "2026-12-27T09:00",
+                "timezone": "Invalid/Mars_City",
+            },
+        )
+        self.assertEqual(r_invalid.status_code, 422)
+
+    def test_interpret_with_asia_calcutta_followed_by_save(self) -> None:
+        fake_raw = ReminderInterpretModelOutput(
+            needs_clarification=False,
+            is_recurring=False,
+            title="Review notes",
+            remind_at_local="2026-12-27T09:00",
+            timezone="Asia/Calcutta",
+        )
+        with patch.object(
+            sarvam_service,
+            "interpret_reminder_request",
+            return_value=fake_raw,
+        ):
+            interp = self.client.post(
+                "/api/reminders/interpret",
+                json={
+                    "request": "Remind me tomorrow at 9 AM to review notes",
+                    "local_now": "2026-12-26T10:00:00+05:30",
+                    "timezone_name": "Asia/Calcutta",
+                },
+            )
+        self.assertEqual(interp.status_code, 200)
+        interp_data = interp.json()
+        self.assertEqual(interp_data["timezone"], "Asia/Kolkata")
+        self.assertEqual(interp_data["remind_at_utc"], "2026-12-27T03:30:00+00:00")
+
+        saved = self.client.post(
+            "/api/reminders",
+            json={
+                "title": interp_data["title"],
+                "remind_at": interp_data["remind_at_local"],
+                "timezone": interp_data["timezone"],
+                "source": "ai_interpret",
+            },
+        )
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["timezone"], "Asia/Kolkata")
+
 
 if __name__ == "__main__":
     unittest.main()
