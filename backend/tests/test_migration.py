@@ -48,7 +48,8 @@ def _seed_sample_sqlite(db_path: Path) -> None:
     orig_db_path = db.DB_PATH
     try:
         db.DB_PATH = db_path
-        db.init_db()
+        with patch.dict(os.environ, {"DATABASE_URL": ""}, clear=False):
+            db.init_db()
         with sqlite3.connect(db_path) as conn:
             conn.execute("PRAGMA foreign_keys = ON")
             now = "2026-12-26T09:30:00+05:30"
@@ -134,7 +135,8 @@ class MigrationUnitTests(unittest.TestCase):
         orig = db.DB_PATH
         try:
             db.DB_PATH = self.src_db
-            db.init_db()
+            with patch.dict(os.environ, {"DATABASE_URL": ""}, clear=False):
+                db.init_db()
         finally:
             db.DB_PATH = orig
 
