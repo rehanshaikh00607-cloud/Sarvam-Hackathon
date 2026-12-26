@@ -23,7 +23,7 @@ class _FakePgConnection:
     def create_schema_from(self, source_path: Path) -> None:
         src = sqlite3.connect(source_path)
         for row in src.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name != 'sqlite_sequence' AND sql IS NOT NULL"
+            "SELECT sql FROM sqlite_master WHERE type IN ('table', 'index') AND name != 'sqlite_sequence' AND sql IS NOT NULL"
         ).fetchall():
             self._conn.execute(row[0])
         src.close()

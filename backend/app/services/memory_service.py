@@ -496,14 +496,20 @@ def confirm_memory_suggestion(
         if key:
             now = _utc_now_iso()
             with get_connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO agent_memory_dismissals (normalized_key, dismissed_at)
-                    VALUES (?, ?)
-                    ON CONFLICT(normalized_key) DO UPDATE SET dismissed_at = excluded.dismissed_at
-                    """,
-                    (key, now),
-                )
+                existing_dismissal = conn.execute(
+                    "SELECT 1 FROM agent_memory_dismissals WHERE normalized_key = ?",
+                    (key,),
+                ).fetchone()
+                if existing_dismissal is not None:
+                    conn.execute(
+                        "UPDATE agent_memory_dismissals SET dismissed_at = ? WHERE normalized_key = ?",
+                        (now, key),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO agent_memory_dismissals (normalized_key, dismissed_at) VALUES (?, ?)",
+                        (key, now),
+                    )
         return MemoryCaptureResult(
             action="none",
             message="Okay, I won't remember that.",

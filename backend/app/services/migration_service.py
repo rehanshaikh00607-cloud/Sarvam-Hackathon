@@ -229,7 +229,7 @@ def migrate_sqlite_to_postgres(
                 if resume:
                     insert_sql = (
                         f"INSERT INTO {table} ({col_list}) VALUES ({placeholders}) "
-                        f"ON CONFLICT ({pk}) DO NOTHING"
+                        "ON CONFLICT DO NOTHING"
                     )
                 else:
                     insert_sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})"

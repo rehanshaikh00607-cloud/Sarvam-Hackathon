@@ -106,14 +106,20 @@ def dismiss_insight(insight_id: str) -> dict[str, str]:
         raise ValueError("insight_id must not be empty.")
     now = _utc_now_iso()
     with get_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO dismissed_insights (insight_id, dismissed_at)
-            VALUES (?, ?)
-            ON CONFLICT(insight_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
-            """,
-            (cleaned, now),
-        )
+        existing_dismissal = conn.execute(
+            "SELECT 1 FROM dismissed_insights WHERE insight_id = ?",
+            (cleaned,),
+        ).fetchone()
+        if existing_dismissal is not None:
+            conn.execute(
+                "UPDATE dismissed_insights SET dismissed_at = ? WHERE insight_id = ?",
+                (now, cleaned),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO dismissed_insights (insight_id, dismissed_at) VALUES (?, ?)",
+                (cleaned, now),
+            )
     return {"status": "dismissed", "id": cleaned}
 
 

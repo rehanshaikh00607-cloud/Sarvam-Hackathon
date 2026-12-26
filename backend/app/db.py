@@ -120,8 +120,39 @@ def init_db() -> None:
     with ctx as conn:
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user'
+                    CHECK (role IN ('owner', 'user')),
+                is_active INTEGER NOT NULL DEFAULT 1
+                    CHECK (is_active IN (0, 1)),
+                token_version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_login_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_users_email
+                ON users (email)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_users_role_active
+                ON users (role, is_active)
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT,
                 deadline TEXT,
@@ -135,9 +166,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 content TEXT,
                 document_type TEXT NOT NULL DEFAULT 'note'
@@ -148,9 +183,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_documents_user_id ON documents (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS document_execution_receipts (
                 execution_id TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 instruction TEXT NOT NULL,
                 generation_status TEXT NOT NULL
                     CHECK (generation_status IN ('succeeded', 'failed')),
@@ -166,9 +205,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_document_receipts_user_id ON document_execution_receipts (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS email_drafts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 recipient TEXT NOT NULL,
                 cc TEXT,
                 subject TEXT NOT NULL,
@@ -181,9 +224,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_email_drafts_user_id ON email_drafts (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS email_execution_receipts (
                 execution_id TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 purpose TEXT NOT NULL,
                 recipient_context TEXT,
                 generation_status TEXT NOT NULL
@@ -198,9 +245,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_email_receipts_user_id ON email_execution_receipts (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS research_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 query TEXT NOT NULL,
                 summary TEXT,
                 findings_json TEXT NOT NULL,
@@ -215,9 +266,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_research_records_user_id ON research_records (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS research_execution_receipts (
                 execution_id TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 query TEXT NOT NULL,
                 search_status TEXT NOT NULL
                     CHECK (search_status IN ('succeeded', 'empty', 'failed')),
@@ -231,9 +286,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_research_receipts_user_id ON research_execution_receipts (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS calendar_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT,
                 start_datetime TEXT NOT NULL,
@@ -247,6 +306,9 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             )
             """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_calendar_events_user_id ON calendar_events (user_id)"
         )
         conn.execute(
             """
@@ -264,6 +326,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS calendar_execution_receipts (
                 execution_id TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 operation TEXT NOT NULL
                     CHECK (operation IN ('create', 'update', 'cancel', 'delete')),
                 summary TEXT NOT NULL,
@@ -276,9 +339,13 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_calendar_receipts_user_id ON calendar_execution_receipts (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_workflows (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 user_instruction TEXT NOT NULL,
                 goal TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending'
@@ -300,6 +367,9 @@ def init_db() -> None:
                 final_report TEXT
             )
             """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_workflows_user_id ON agent_workflows (user_id)"
         )
         conn.execute(
             """
@@ -347,7 +417,8 @@ def init_db() -> None:
                 completed_at TEXT,
                 error_message TEXT,
                 retry_count INTEGER NOT NULL DEFAULT 0,
-                idempotency_key TEXT NOT NULL UNIQUE
+                idempotency_key TEXT NOT NULL,
+                UNIQUE (workflow_id, idempotency_key)
             )
             """
         )
@@ -421,6 +492,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT,
                 remind_at_utc TEXT NOT NULL,
@@ -432,9 +504,13 @@ def init_db() -> None:
                 completed_at TEXT,
                 source TEXT NOT NULL DEFAULT 'manual'
                     CHECK (source IN ('manual', 'ai_interpret', 'workflow')),
-                idempotency_key TEXT UNIQUE
+                idempotency_key TEXT,
+                UNIQUE (user_id, idempotency_key)
             )
             """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reminders_user_id ON reminders (user_id)"
         )
         conn.execute(
             """
@@ -446,6 +522,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS agent_memories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 memory_type TEXT NOT NULL
                     CHECK (
                         memory_type IN (
@@ -474,9 +551,18 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_memories_user_id ON agent_memories (user_id)"
+        )
+        conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_agent_memories_status_type
                 ON agent_memories (status, memory_type)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_agent_memories_user_type_key
+                ON agent_memories (user_id, status, memory_type, normalized_key)
             """
         )
         conn.execute(
@@ -488,15 +574,23 @@ def init_db() -> None:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_memory_dismissals (
-                normalized_key TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                normalized_key TEXT NOT NULL,
                 dismissed_at TEXT NOT NULL
             )
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_memory_dismissals_user_id ON agent_memory_dismissals (user_id)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_memory_dismissals_user_key ON agent_memory_dismissals (COALESCE(user_id, 0), normalized_key)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS proactive_settings (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
                 preferred_briefing_time TEXT NOT NULL DEFAULT '09:00',
                 preferred_language TEXT NOT NULL DEFAULT 'auto',
@@ -507,17 +601,28 @@ def init_db() -> None:
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_proactive_settings_user_id ON proactive_settings (user_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS dismissed_insights (
-                insight_id TEXT PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                insight_id TEXT NOT NULL,
                 dismissed_at TEXT NOT NULL
             )
             """
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dismissed_insights_user_id ON dismissed_insights (user_id)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_dismissed_insights_user_insight ON dismissed_insights (COALESCE(user_id, 0), insight_id)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_goals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT,
                 status TEXT NOT NULL DEFAULT 'active'
@@ -530,6 +635,9 @@ def init_db() -> None:
                 completion_summary TEXT
             )
             """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_goals_user_id ON agent_goals (user_id)"
         )
         conn.execute(
             """
@@ -569,6 +677,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS missions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT,
                 objective TEXT NOT NULL,
@@ -587,6 +696,9 @@ def init_db() -> None:
                 completed_at TEXT
             )
             """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_missions_user_id ON missions (user_id)"
         )
         conn.execute(
             """
