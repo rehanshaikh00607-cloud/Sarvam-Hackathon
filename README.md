@@ -22,7 +22,8 @@ Configure environment variables in a root `.env` file (never commit `.env` or ex
 | `DOIT_COOKIE_SECURE` | No | Set to `true` behind HTTPS (default `true` when `DOIT_ENV=production`; cannot be disabled in production). |
 | `DOIT_TRUST_PROXY_HEADERS` | No | Set to `true` only when running behind a trusted reverse proxy (e.g. Render, Railway, Nginx/Caddy) so `X-Forwarded-Proto`/`X-Forwarded-For` are honored. |
 | `DOIT_ENABLE_API_DOCS` | No | Keep `false` (default) in production so `/docs`, `/redoc`, and `/openapi.json` return `404`. |
-| `DOIT_DB_PATH` | No | Path for the SQLite database file (defaults to `backend/doit_ai.db` locally; set to `/data/doit_ai.db` in Docker/cloud volumes). |
+| `DATABASE_URL` | No | Optional PostgreSQL connection string (`postgresql://user:password@host/dbname?sslmode=require`). When unset, DOIT AI uses SQLite at `DOIT_DB_PATH`. |
+| `DOIT_DB_PATH` | No | Path for the SQLite database file when `DATABASE_URL` is unset (defaults to `backend/doit_ai.db` locally; set to `/data/doit_ai.db` in Docker/cloud volumes). |
 | `DOIT_ALLOWED_ORIGINS` | No | Optional comma-separated list of allowed CORS origins when serving the frontend from a separate origin (leave empty when FastAPI serves `frontend/dist` on the same origin; `*` is rejected in production). |
 | `PORT` | No | HTTP port Uvicorn listens on in container/platform deployments (defaults to `8000`). |
 

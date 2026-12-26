@@ -1,17 +1,115 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
+import re
 import sqlite3
-from typing import Iterator
+from typing import Any, Iterator
 
 _DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "doit_ai.db"
 DB_PATH = Path(os.environ.get("DOIT_DB_PATH", str(_DEFAULT_DB_PATH)))
+_TABLES_WITHOUT_ID = frozenset(
+    {"revoked_sessions", "dismissed_insights", "agent_memory_dismissals"}
+)
+_INSERT_TABLE_RE = re.compile(r"^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
+
+
+def get_database_url() -> str:
+    """Return DATABASE_URL from the environment without logging or caching secrets."""
+    return os.environ.get("DATABASE_URL", "").strip()
+
+
+def is_postgres_configured() -> bool:
+    """Return True when DATABASE_URL points to a PostgreSQL database."""
+    url = get_database_url().lower()
+    return url.startswith("postgresql://") or url.startswith("postgres://")
+
+
+def _translate_qmark_to_pyformat(sql: str) -> str:
+    """Translate SQLite '?' placeholders outside string literals to psycopg '%s'."""
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == "%" :
+            out.append("%%")
+        elif ch == "?" and not in_quote:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PostgresCursorWrapper:
+    def __init__(self, cursor: Any, lastrowid: int | None = None) -> None:
+        self._cursor = cursor
+        self.lastrowid = lastrowid
+
+    def fetchone(self) -> Any:
+        return self._cursor.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cursor.fetchall()
+
+    @property
+    def rowcount(self) -> int:
+        return self._cursor.rowcount
+
+    def __iter__(self):
+        return iter(self._cursor)
+
+
+class _PostgresConnectionWrapper:
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _PostgresCursorWrapper:
+        translated = sql
+        if "CREATE TABLE" in sql.upper():
+            translated = translated.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        translated = _translate_qmark_to_pyformat(translated)
+
+        lastrowid: int | None = None
+        match = _INSERT_TABLE_RE.match(translated)
+        if match and "RETURNING" not in translated.upper():
+            table_name = match.group(1).lower()
+            if table_name not in _TABLES_WITHOUT_ID:
+                translated = f"{translated.rstrip().rstrip(';')} RETURNING id"
+                cur = self._conn.execute(translated, tuple(params))
+                row = cur.fetchone()
+                if row and "id" in row:
+                    lastrowid = row["id"]
+                return _PostgresCursorWrapper(cur, lastrowid=lastrowid)
+
+        cur = self._conn.execute(translated, tuple(params))
+        return _PostgresCursorWrapper(cur, lastrowid=lastrowid)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
 
 
 def init_db() -> None:
-    """Create the tasks table if it does not already exist."""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    """Create database tables if they do not already exist (SQLite or PostgreSQL)."""
+    use_postgres = is_postgres_configured()
+    if not use_postgres:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ctx = get_connection() if use_postgres else sqlite3.connect(DB_PATH)
+    with ctx as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS tasks (
@@ -245,64 +343,65 @@ def init_db() -> None:
             )
             """
         )
-        # Upgrade existing agent_workflow_steps CHECK constraint if created before create_reminder.
-        steps_ddl = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_workflow_steps'"
-        ).fetchone()
-        if steps_ddl and steps_ddl[0] and "create_reminder" not in steps_ddl[0]:
-            conn.execute("PRAGMA foreign_keys = OFF")
-            conn.execute(
-                "ALTER TABLE agent_workflow_steps RENAME TO agent_workflow_steps_old"
-            )
-            conn.execute(
-                """
-                CREATE TABLE agent_workflow_steps (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    workflow_id INTEGER NOT NULL
-                        REFERENCES agent_workflows(id) ON DELETE CASCADE,
-                    step_number INTEGER NOT NULL CHECK (step_number >= 1),
-                    tool_name TEXT NOT NULL
-                        CHECK (
-                            tool_name IN (
-                                'web_research',
-                                'create_task',
-                                'create_document',
-                                'draft_email',
-                                'manage_calendar',
-                                'create_reminder'
-                            )
-                        ),
-                    description TEXT NOT NULL,
-                    input_json TEXT NOT NULL,
-                    depends_on_json TEXT NOT NULL DEFAULT '[]',
-                    output_json TEXT,
-                    status TEXT NOT NULL DEFAULT 'pending'
-                        CHECK (
-                            status IN (
-                                'pending',
-                                'running',
-                                'awaiting_approval',
-                                'completed',
-                                'failed',
-                                'skipped'
-                            )
-                        ),
-                    requires_approval INTEGER NOT NULL DEFAULT 1
-                        CHECK (requires_approval IN (0, 1)),
-                    approved_at TEXT,
-                    started_at TEXT,
-                    completed_at TEXT,
-                    error_message TEXT,
-                    retry_count INTEGER NOT NULL DEFAULT 0,
-                    idempotency_key TEXT NOT NULL UNIQUE
+        # Upgrade existing agent_workflow_steps CHECK constraint if created before create_reminder (SQLite only).
+        if not use_postgres:
+            steps_ddl = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_workflow_steps'"
+            ).fetchone()
+            if steps_ddl and steps_ddl[0] and "create_reminder" not in steps_ddl[0]:
+                conn.execute("PRAGMA foreign_keys = OFF")
+                conn.execute(
+                    "ALTER TABLE agent_workflow_steps RENAME TO agent_workflow_steps_old"
                 )
-                """
-            )
-            conn.execute(
-                "INSERT INTO agent_workflow_steps SELECT * FROM agent_workflow_steps_old"
-            )
-            conn.execute("DROP TABLE agent_workflow_steps_old")
-            conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute(
+                    """
+                    CREATE TABLE agent_workflow_steps (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        workflow_id INTEGER NOT NULL
+                            REFERENCES agent_workflows(id) ON DELETE CASCADE,
+                        step_number INTEGER NOT NULL CHECK (step_number >= 1),
+                        tool_name TEXT NOT NULL
+                            CHECK (
+                                tool_name IN (
+                                    'web_research',
+                                    'create_task',
+                                    'create_document',
+                                    'draft_email',
+                                    'manage_calendar',
+                                    'create_reminder'
+                                )
+                            ),
+                        description TEXT NOT NULL,
+                        input_json TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        output_json TEXT,
+                        status TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (
+                                status IN (
+                                    'pending',
+                                    'running',
+                                    'awaiting_approval',
+                                    'completed',
+                                    'failed',
+                                    'skipped'
+                                )
+                            ),
+                        requires_approval INTEGER NOT NULL DEFAULT 1
+                            CHECK (requires_approval IN (0, 1)),
+                        approved_at TEXT,
+                        started_at TEXT,
+                        completed_at TEXT,
+                        error_message TEXT,
+                        retry_count INTEGER NOT NULL DEFAULT 0,
+                        idempotency_key TEXT NOT NULL UNIQUE
+                    )
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO agent_workflow_steps SELECT * FROM agent_workflow_steps_old"
+                )
+                conn.execute("DROP TABLE agent_workflow_steps_old")
+                conn.execute("PRAGMA foreign_keys = ON")
 
         conn.execute(
             """
@@ -534,8 +633,29 @@ def init_db() -> None:
 
 
 @contextmanager
-def get_connection() -> Iterator[sqlite3.Connection]:
-    """Yield a SQLite connection configured with Row access."""
+def get_connection() -> Iterator[Any]:
+    """Yield a database connection configured with dict-like row access (PostgreSQL or SQLite)."""
+    if is_postgres_configured():
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError(
+                "psycopg is required when DATABASE_URL is configured."
+            ) from exc
+
+        raw_conn = psycopg.connect(get_database_url(), row_factory=dict_row)
+        conn = _PostgresConnectionWrapper(raw_conn)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")

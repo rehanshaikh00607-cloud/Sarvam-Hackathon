@@ -10,6 +10,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.app import db
 from backend.app.db import get_connection
 
 SESSION_COOKIE_NAME = "doit_session"
@@ -217,7 +218,7 @@ def revoke_session_token(token: str) -> None:
     with get_connection() as conn:
         _ensure_revoked_table(conn)
         conn.execute(
-            "INSERT OR IGNORE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)",
+            "INSERT INTO revoked_sessions (jti, expires_at) VALUES (?, ?) ON CONFLICT (jti) DO NOTHING",
             (payload["jti"], payload["exp"]),
         )
 
@@ -367,16 +368,24 @@ def trust_proxy_headers() -> bool:
 
 
 def validate_startup_configuration(db_path) -> None:
-    """Validate writable DB path and fail-closed production settings on startup."""
-    try:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise RuntimeError(f"Database directory is not writable: {db_path.parent}") from exc
+    """Validate database target and fail-closed production settings on startup."""
+    if db.is_postgres_configured():
+        db_url = db.get_database_url()
+        parsed = urlparse(db_url)
+        if parsed.scheme not in {"postgresql", "postgres"} or not parsed.hostname:
+            raise AuthConfigurationError(
+                "Invalid DATABASE_URL configuration: PostgreSQL hostname is required."
+            )
+    else:
+        try:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(f"Database directory is not writable: {db_path.parent}") from exc
 
-    if not os.access(db_path.parent, os.W_OK):
-        raise RuntimeError(f"Database directory is not writable: {db_path.parent}")
-    if db_path.exists() and not os.access(db_path, os.W_OK):
-        raise RuntimeError(f"Database file is not writable: {db_path}")
+        if not os.access(db_path.parent, os.W_OK):
+            raise RuntimeError(f"Database directory is not writable: {db_path.parent}")
+        if db_path.exists() and not os.access(db_path, os.W_OK):
+            raise RuntimeError(f"Database file is not writable: {db_path}")
 
     if not is_production_mode():
         return

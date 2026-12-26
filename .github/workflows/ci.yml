@@ -87,6 +87,44 @@ jobs:
             echo "Image verification passed as non-root uid=$(id -u)."
           '
 
+  postgres-integration:
+    name: PostgreSQL Compatibility Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: doit_ci
+          POSTGRES_PASSWORD: ci_disposable_password
+          POSTGRES_DB: doit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run PostgreSQL live integration tests
+        env:
+          DATABASE_URL: postgresql://doit_ci:ci_disposable_password@127.0.0.1:5432/doit_ci
+        run: python -m unittest backend/tests/test_postgres_compatibility.py -v
+
       - name: Docker runtime, auth & SQLite persistence smoke test
         run: |
           python3 - <<'PY'
