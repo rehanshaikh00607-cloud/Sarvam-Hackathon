@@ -210,7 +210,7 @@ jobs:
                               "title": "Create QA note",
                               "description": "Create QA note",
                               "tool_name": "create_document",
-                              "input_json": {"title": "QA", "content": "CI", "document_type": "note"},
+                              "inputs": {"title": "QA", "content": "CI", "document_type": "note"},
                               "depends_on": [],
                               "requires_approval": True,
                           }
