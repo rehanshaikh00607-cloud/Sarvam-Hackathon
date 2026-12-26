@@ -1,0 +1,99 @@
+.mission-timeline {
+  list-style: none;
+  margin-top: 14px;
+  padding-left: 16px;
+  border-left: 2px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mission-step-card {
+  position: relative;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.mission-edit-fields {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mission-progress-wrap {
+  margin: 12px 0;
+}
+
+.mission-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.mission-status-draft {
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+}
+
+.mission-status-active,
+.mission-status-awaiting_approval {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.mission-status-paused {
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.mission-status-completed {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.mission-status-failed,
+.mission-status-cancelled {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+@media (max-width: 720px) {
+  .mission-edit-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mission-showcase-card {
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mission-capability-pills,
+.mission-evidence-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mission-predemo-status {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

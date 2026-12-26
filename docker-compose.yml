@@ -1,0 +1,23 @@
+services:
+  doit-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      SARVAM_API_KEY: ${SARVAM_API_KEY:?SARVAM_API_KEY must be set}
+      DOIT_OWNER_PASSWORD_HASH: ${DOIT_OWNER_PASSWORD_HASH:?DOIT_OWNER_PASSWORD_HASH must be set}
+      DOIT_SESSION_SECRET: ${DOIT_SESSION_SECRET:?DOIT_SESSION_SECRET must be set}
+      DOIT_ENV: production
+      DOIT_COOKIE_SECURE: "true"
+      DOIT_TRUST_PROXY_HEADERS: "true"
+      DOIT_DB_PATH: /data/doit_ai.db
+      DOIT_ALLOWED_ORIGINS: ${DOIT_ALLOWED_ORIGINS:-}
+      PORT: "8000"
+    volumes:
+      - doit_data:/data
+    restart: unless-stopped
+
+volumes:
+  doit_data:

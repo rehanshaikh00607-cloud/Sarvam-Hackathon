@@ -1,0 +1,165 @@
+# DOIT AI — Personal Execution Agent
+
+DOIT AI is a personal execution agent powered by Sarvam AI (`sarvam-105b`, `saaras:v4`, `bulbul:v4-flash`, and Sarvam Managed Agents Search). It connects natural-language planning, Mission Mode, web research, documents, tasks, email drafts, calendar scheduling, reminders, goals, and persistent agent memory through one approval-gated execution engine.
+
+## Prerequisites
+
+- Python 3.11+ (tested with Python 3.15 in `.venv`)
+- Node.js 20+ and `npm`
+- A Sarvam AI API subscription key
+
+## Environment Variables
+
+Configure environment variables in a root `.env` file (never commit `.env` or expose keys in frontend code):
+
+| Variable | Required | Description |
+|---|---|---|
+| `SARVAM_API_KEY` | Yes | Sarvam AI subscription key used by backend services for LLM planning, STT, TTS, and web research. Set via `.env` locally or the hosting platform's secret manager in production. |
+| `DOIT_OWNER_PASSWORD_HASH` | Yes (Prod) | PBKDF2-HMAC-SHA256 owner password hash generated via `.venv/bin/python -m backend.app.services.auth_service`. |
+| `DOIT_SESSION_SECRET` | Yes (Prod) | Cryptographic HMAC-SHA256 signing secret (>= 32 characters) for `doit_session` cookies. |
+| `DOIT_SESSION_TTL_SECONDS` | No | Session cookie lifetime in seconds (defaults to `86400` / 24 hours). |
+| `DOIT_ENV` | No | Set to `production` to enforce strict fail-closed startup validation (`development` by default locally). |
+| `DOIT_COOKIE_SECURE` | No | Set to `true` behind HTTPS (default `true` when `DOIT_ENV=production`; cannot be disabled in production). |
+| `DOIT_TRUST_PROXY_HEADERS` | No | Set to `true` only when running behind a trusted reverse proxy (e.g. Render, Railway, Nginx/Caddy) so `X-Forwarded-Proto`/`X-Forwarded-For` are honored. |
+| `DOIT_ENABLE_API_DOCS` | No | Keep `false` (default) in production so `/docs`, `/redoc`, and `/openapi.json` return `404`. |
+| `DOIT_DB_PATH` | No | Path for the SQLite database file (defaults to `backend/doit_ai.db` locally; set to `/data/doit_ai.db` in Docker/cloud volumes). |
+| `DOIT_ALLOWED_ORIGINS` | No | Optional comma-separated list of allowed CORS origins when serving the frontend from a separate origin (leave empty when FastAPI serves `frontend/dist` on the same origin; `*` is rejected in production). |
+| `PORT` | No | HTTP port Uvicorn listens on in container/platform deployments (defaults to `8000`). |
+
+## Installing Dependencies
+
+```bash
+# Backend
+python -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+
+# Frontend
+npm --prefix frontend install
+```
+
+## Development Startup
+
+Start the FastAPI backend and Vite dev server in separate terminals:
+
+```bash
+# Terminal 1: Backend API (port 8000)
+.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
+
+# Terminal 2: Frontend dev server (port 5173, proxies /api and /health to 8000)
+npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
+```
+
+Open `http://127.0.0.1:5173`.
+
+## Production Build & Launch
+
+### Local Single-Origin Quick Start (`start.sh` / `stop.sh`)
+
+For reliable local use that stays running after a terminal command exits (so browser refreshes continue working):
+
+```bash
+# Start DOIT AI in the background at http://127.0.0.1:8000 (builds frontend/dist if missing)
+./start.sh
+
+# View live logs
+tail -f doit-ai.log
+
+# Stop only the DOIT AI server started by start.sh
+./stop.sh
+```
+
+- **If port 8000 is already occupied:** `./start.sh` will refuse to start a duplicate or kill unrelated processes. Inspect what is using port 8000 with `lsof -nP -iTCP:8000 -sTCP:LISTEN` and stop that process before retrying `./start.sh`.
+- **Local hosting vs. public deployment:** `./start.sh` binds to `127.0.0.1:8000` for local-only access on your Mac. For public internet hosting, use the Docker setup below (`--host 0.0.0.0`) behind an HTTPS reverse proxy or a persistent-disk cloud host.
+
+### Manual Build & Launch
+
+Build the React + TypeScript bundle and serve both the API and SPA from FastAPI on a single origin:
+
+```bash
+# 1. Build production frontend assets into frontend/dist/
+npm --prefix frontend run build
+
+# 2. Start production FastAPI server (serves /api/*, /health, /assets/*, and SPA routes)
+.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+In production mode, FastAPI serves `frontend/dist/index.html` for all SPA routes (`/`, `/missions`, `/my-day`, `/tasks`, `/documents`, `/email`, `/research`, `/calendar`, `/reminders`, `/goals`, `/executions`, `/history`, `/settings`), while preserving `404` responses for unknown `/api/*` paths and blocking access to `.db`, `.env`, and `.py` files.
+
+## SQLite Persistence, Backups & Restore
+
+- By default, all tasks, documents, email drafts, research records, calendar events, reminders, memories, goals, workflows, and missions are persisted in `backend/doit_ai.db` (or `DOIT_DB_PATH`, e.g. `/data/doit_ai.db` on a persistent volume).
+- `init_db()` creates parent directories if needed, uses `CREATE TABLE IF NOT EXISTS` on startup, and never overwrites or erases existing records.
+- Always run with **one Uvicorn worker** (`--workers 1`) when using SQLite to avoid write lock contention.
+- **Backup (local):**
+  ```bash
+  sqlite3 backend/doit_ai.db ".backup 'backend/doit_ai.backup.db'"
+  ```
+- **Backup (Docker Compose):**
+  ```bash
+  docker compose exec doit-ai python -c "import sqlite3; src=sqlite3.connect('/data/doit_ai.db'); dst=sqlite3.connect('/tmp/doit_ai.backup.db'); src.backup(dst); dst.close(); src.close()"
+  docker compose cp doit-ai:/tmp/doit_ai.backup.db ./doit_ai.backup.db
+  ```
+- **Restore (while the service is stopped):**
+  ```bash
+  cp backend/doit_ai.backup.db backend/doit_ai.db
+  # Or into the Docker Compose volume:
+  docker compose stop doit-ai
+  docker compose run --rm --no-deps --entrypoint "" -v "$PWD":/backup doit-ai cp /backup/doit_ai.backup.db /data/doit_ai.db
+  docker compose up -d doit-ai
+  ```
+
+## Docker Production Deployment
+
+The repository includes a multi-stage `Dockerfile`, `.dockerignore`, `.env.example`, and `docker-compose.yml` that:
+- Builds `frontend/dist` with Node 22 and copies only the compiled assets into a `python:3.12-slim` runtime image.
+- Runs as a non-root `doit` user with `DOIT_DB_PATH=/data/doit_ai.db`, `--workers 1`, `HEALTHCHECK` on `/health`, and `SIGTERM` forwarding via `exec uvicorn`.
+- Excludes `.env`, `.git`, local `.db` files, and test suites from the image.
+
+```bash
+# Build and start with Docker Compose (requires SARVAM_API_KEY in environment or .env)
+docker compose up -d --build
+
+# Or build and run directly with Docker
+docker build -t doit-ai:prod .
+docker run -d --name doit-ai -p 8000:8000 \
+  -e SARVAM_API_KEY="your_sarvam_api_key_here" \
+  -e DOIT_DB_PATH="/data/doit_ai.db" \
+  -v doit_data:/data \
+  doit-ai:prod
+```
+
+## Hosting Compatibility (Persistent SQLite)
+
+| Option | SQLite Persistence | TLS / HTTPS | Notes & Limitations |
+|---|---|---|---|
+| **Render (Web Service + Persistent Disk)** | Mount a Persistent Disk at `/data` (`DOIT_DB_PATH=/data/doit_ai.db`) | Automatic HTTPS | Single instance only when using a disk; zero-downtime deploys are unavailable while a disk is attached (brief restart during redeploy). |
+| **Railway (Service + Volume)** | Attach a Volume at `/data` (`DOIT_DB_PATH=/data/doit_ai.db`) | Automatic HTTPS | Must stay at 1 replica (`--workers 1`); volume-backed services briefly restart on redeploy. |
+| **Fly.io (Machines + Volume)** | Attach a Fly Volume at `/data` (`DOIT_DB_PATH=/data/doit_ai.db`) | Automatic HTTPS | Volumes are bound to a specific host/region; keep `min_machines_running = 1` and 1 machine to avoid split-brain SQLite files. |
+| **Conventional VPS (Docker Compose + Caddy/Nginx)** | Bind mount or named Docker volume at `/data` | Caddy/Certbot Let's Encrypt HTTPS | Full control, predictable disk I/O, and easy `sqlite3` cron backups; requires manual OS/TLS maintenance. |
+
+**Recommendation:** Use **Render with a Persistent Disk** (or **Railway with a Volume**) for the fastest managed HTTPS + Docker deployment, or a **Conventional VPS with Caddy + Docker Compose** if you want full control over scheduled SQLite backups. Avoid serverless/stateless platforms (e.g., Vercel Functions) without migrating away from local SQLite.
+
+### Render / Railway Production Checklist
+- **HTTPS termination & proxy headers:** Render and Railway terminate TLS at their edge proxy and forward `X-Forwarded-Proto: https`. Set `DOIT_ENV=production`, `DOIT_COOKIE_SECURE=true`, and `DOIT_TRUST_PROXY_HEADERS=true` (already set in `Dockerfile`).
+- **Single-origin & health check:** Leave `DOIT_ALLOWED_ORIGINS` empty, set Health Check Path to `/health`, and keep replicas/workers at `1` (`--workers 1`) with a persistent volume mounted at `/data` (`DOIT_DB_PATH=/data/doit_ai.db`).
+- **Logs:** In container deployments, Uvicorn logs to stdout/stderr for platform log retention; locally, `start.sh` writes to `doit-ai.log` (truncate or rotate periodically if long-running).
+
+## Verification Commands
+
+```bash
+# Backend unit & integration tests
+.venv/bin/python -m unittest discover -s backend/tests -v
+
+# Frontend unit tests
+node --test frontend/tests/exportFormats.test.ts frontend/tests/reminderNotifications.test.ts
+
+# Frontend production build
+npm --prefix frontend run build
+```
+
+## Troubleshooting
+
+- **`SARVAM_API_KEY is not configured in .env` (HTTP 503):** Verify `.env` exists at the repository root and contains `SARVAM_API_KEY=...`, then restart `uvicorn`.
+- **Frontend shows `Offline` / `Backend disconnected`:** Ensure `uvicorn` is running and `/health` returns `{"status": "ok"}`.
+- **404 on `/missions` in production:** Run `npm --prefix frontend run build` before starting `uvicorn` so `frontend/dist/index.html` exists.
+- **Email sending:** Email sending is intentionally not implemented; DOIT only creates and saves reviewable drafts.
