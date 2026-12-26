@@ -64,8 +64,38 @@ def _build_goal_response(
     )
 
 
-def plan_goal(instruction: str) -> GoalBreakdownResponse:
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
+def _verify_linked_resources_owned(
+    conn,
+    *,
+    user_id: int,
+    linked_task_id: int | None,
+    linked_workflow_id: int | None,
+) -> None:
+    if linked_task_id is not None:
+        t_row = conn.execute(
+            "SELECT id FROM tasks WHERE id = ? AND user_id = ?",
+            (linked_task_id, user_id),
+        ).fetchone()
+        if t_row is None:
+            raise ValueError(f"Linked task {linked_task_id} not found.")
+    if linked_workflow_id is not None:
+        w_row = conn.execute(
+            "SELECT id, user_id FROM agent_workflows WHERE id = ?",
+            (linked_workflow_id,),
+        ).fetchone()
+        if w_row is None or (w_row["user_id"] is not None and int(w_row["user_id"]) != user_id):
+            raise ValueError(f"Linked workflow {linked_workflow_id} not found.")
+
+
+def plan_goal(instruction: str, *, user_id: int) -> GoalBreakdownResponse:
     """Generate a stateless goal breakdown preview without persisting or executing."""
+    _require_valid_user_id(user_id)
     relevant = memory_service.search_memories(instruction)
     mem_ctx = memory_service.format_memories_for_planner(relevant)
     return sarvam_service.generate_goal_breakdown(
@@ -73,19 +103,29 @@ def plan_goal(instruction: str) -> GoalBreakdownResponse:
     )
 
 
-def create_goal(payload: GoalCreate) -> GoalResponse:
-    """Persist an approved goal and its ordered milestone steps."""
+def create_goal(payload: GoalCreate, *, user_id: int) -> GoalResponse:
+    """Persist an approved goal and its ordered milestone steps for user_id."""
+    uid = _require_valid_user_id(user_id)
     now = _utc_now_iso()
     with get_connection() as conn:
+        for step in payload.steps:
+            _verify_linked_resources_owned(
+                conn,
+                user_id=uid,
+                linked_task_id=step.linked_task_id,
+                linked_workflow_id=step.linked_workflow_id,
+            )
+
         cursor = conn.execute(
             """
             INSERT INTO agent_goals (
-                title, description, status, priority,
+                user_id, title, description, status, priority,
                 created_at, updated_at, target_date, completion_summary
             )
-            VALUES (?, ?, 'active', ?, ?, ?, ?, NULL)
+            VALUES (?, ?, ?, 'active', ?, ?, ?, ?, NULL)
             """,
             (
+                uid,
                 payload.title,
                 payload.description,
                 payload.priority,
@@ -118,15 +158,16 @@ def create_goal(payload: GoalCreate) -> GoalResponse:
                     now,
                 ),
             )
-    goal = get_goal(goal_id)
+    goal = get_goal(goal_id, user_id=uid)
     assert goal is not None
     return goal
 
 
-def get_goal(goal_id: int) -> GoalResponse | None:
+def get_goal(goal_id: int, *, user_id: int) -> GoalResponse | None:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         g_row = conn.execute(
-            "SELECT * FROM agent_goals WHERE id = ?", (goal_id,)
+            "SELECT * FROM agent_goals WHERE id = ? AND user_id = ?", (goal_id, uid)
         ).fetchone()
         if g_row is None:
             return None
@@ -137,10 +178,11 @@ def get_goal(goal_id: int) -> GoalResponse | None:
     return _build_goal_response(g_row, [_row_to_step(r) for r in s_rows])
 
 
-def list_goals() -> list[GoalResponse]:
+def list_goals(*, user_id: int) -> list[GoalResponse]:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         g_rows = conn.execute(
-            "SELECT * FROM agent_goals ORDER BY id DESC"
+            "SELECT * FROM agent_goals WHERE user_id = ? ORDER BY id DESC", (uid,)
         ).fetchall()
         out: list[GoalResponse] = []
         for g_row in g_rows:
@@ -153,9 +195,10 @@ def list_goals() -> list[GoalResponse]:
 
 
 def update_goal_status(
-    goal_id: int, payload: GoalStatusUpdate
+    goal_id: int, payload: GoalStatusUpdate, *, user_id: int
 ) -> GoalResponse | None:
-    goal = get_goal(goal_id)
+    uid = _require_valid_user_id(user_id)
+    goal = get_goal(goal_id, user_id=uid)
     if goal is None:
         return None
 
@@ -174,17 +217,18 @@ def update_goal_status(
             SET status = ?,
                 completion_summary = COALESCE(?, completion_summary),
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (payload.status, payload.completion_summary, now, goal_id),
+            (payload.status, payload.completion_summary, now, goal_id, uid),
         )
-    return get_goal(goal_id)
+    return get_goal(goal_id, user_id=uid)
 
 
 def update_goal_step(
-    goal_id: int, step_id: int, payload: GoalStepUpdate
+    goal_id: int, step_id: int, payload: GoalStepUpdate, *, user_id: int
 ) -> GoalResponse | None:
-    goal = get_goal(goal_id)
+    uid = _require_valid_user_id(user_id)
+    goal = get_goal(goal_id, user_id=uid)
     if goal is None:
         return None
 
@@ -209,6 +253,12 @@ def update_goal_step(
     )
 
     with get_connection() as conn:
+        _verify_linked_resources_owned(
+            conn,
+            user_id=uid,
+            linked_task_id=payload.linked_task_id,
+            linked_workflow_id=payload.linked_workflow_id,
+        )
         conn.execute(
             """
             UPDATE agent_goal_steps
@@ -230,10 +280,10 @@ def update_goal_step(
             ),
         )
         conn.execute(
-            "UPDATE agent_goals SET updated_at = ? WHERE id = ?",
-            (now, goal_id),
+            "UPDATE agent_goals SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, goal_id, uid),
         )
-    return get_goal(goal_id)
+    return get_goal(goal_id, user_id=uid)
 
 
 def execute_goal_step_via_workflow(
@@ -241,14 +291,17 @@ def execute_goal_step_via_workflow(
     step_id: int,
     approved: bool,
     local_now: str | None = None,
+    *,
+    user_id: int,
 ) -> GoalResponse:
     """Execute an approved goal step via the existing Unified AI Execution Engine."""
+    uid = _require_valid_user_id(user_id)
     if not approved:
         raise ValueError("Explicit user approval is required to execute a goal step.")
 
-    goal = get_goal(goal_id)
+    goal = get_goal(goal_id, user_id=uid)
     if goal is None:
-        raise ValueError(f"Goal {goal_id} not found.")
+        raise LookupError(f"Goal {goal_id} not found.")
     if goal.status != "active":
         raise RuntimeError(f"Goal {goal_id} is '{goal.status}' and must be active to execute steps.")
 
@@ -281,13 +334,15 @@ def execute_goal_step_via_workflow(
         goal_id,
         step_id,
         GoalStepUpdate(status=mapped_status, linked_workflow_id=wf.id),
+        user_id=uid,
     )
     assert updated is not None
     return updated
 
 
-def analyze_follow_through(local_now: str | None = None) -> FollowThroughReport:
-    """Deterministically analyze active goals for blocked, stale, or approaching targets."""
+def analyze_follow_through(local_now: str | None = None, *, user_id: int) -> FollowThroughReport:
+    """Deterministically analyze active goals owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     if local_now and local_now.strip():
         dt = datetime.fromisoformat(local_now.strip())
         if dt.tzinfo is None:
@@ -296,7 +351,7 @@ def analyze_follow_through(local_now: str | None = None) -> FollowThroughReport:
     else:
         now_utc = datetime.now(timezone.utc)
 
-    goals = list_goals()
+    goals = list_goals(user_id=uid)
     active = [g for g in goals if g.status == "active"]
     completed_milestones = sum(g.completed_steps for g in goals)
     alerts: list[FollowThroughAlert] = []

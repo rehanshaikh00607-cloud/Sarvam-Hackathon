@@ -193,8 +193,19 @@ def _handle_web_research(
     }
 
 
+def _resolve_transitional_user_id(context: dict[str, Any]) -> int:
+    uid = context.get("user_id")
+    if isinstance(uid, int) and uid > 0:
+        return uid
+    from backend.app.services import auth_service
+    resolved = auth_service.resolve_session_user_id({"sub": "owner"})
+    if resolved is None:
+        raise ToolExecutionError("Authenticated user context is required.")
+    return resolved
+
+
 def _handle_create_task(
-    payload: CreateTaskToolInput, _context: dict[str, Any]
+    payload: CreateTaskToolInput, context: dict[str, Any]
 ) -> dict[str, Any]:
     task = task_service.create_task(
         TaskCreate(
@@ -202,7 +213,8 @@ def _handle_create_task(
             description=payload.description,
             deadline=payload.deadline,
             priority=payload.priority,
-        )
+        ),
+        user_id=_resolve_transitional_user_id(context),
     )
     return {
         "task_id": task.id,
@@ -405,7 +417,8 @@ def _handle_create_reminder(
             timezone=payload.timezone,
             source="workflow",
             idempotency_key=context.get("idempotency_key"),
-        )
+        ),
+        user_id=_resolve_transitional_user_id(context),
     )
     return {
         "reminder_id": reminder.id,

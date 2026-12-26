@@ -30,6 +30,17 @@ class OwnerAuthenticationTests(unittest.TestCase):
         )
         os.environ["DOIT_SESSION_SECRET"] = "test-session-secret-must-be-at-least-32-chars-long"
         os.environ.pop("DOIT_COOKIE_SECURE", None)
+        with db.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    email, display_name, password_hash, role,
+                    is_active, token_version, created_at, updated_at
+                )
+                VALUES ('owner@test.local', 'Owner', ?, 'owner', 1, 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+                """,
+                (os.environ["DOIT_OWNER_PASSWORD_HASH"],),
+            )
         auth_service.reset_login_rate_limits()
         self.client = TestClient(main.app)
 

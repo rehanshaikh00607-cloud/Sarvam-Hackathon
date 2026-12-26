@@ -189,9 +189,11 @@ def generate_daily_briefing(
     ]
 
     # 2. Reminders (upcoming & overdue)
-    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso)
-    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso)
-    completed_rems = reminder_service.list_reminders("completed", now_utc=now_iso)
+    from backend.app.services import auth_service
+    _owner_uid = auth_service.resolve_session_user_id({"sub": "owner"})
+    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
+    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
+    completed_rems = reminder_service.list_reminders("completed", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
 
     upcoming_reminder_items = [
         BriefingItem(
@@ -203,7 +205,7 @@ def generate_daily_briefing(
     ]
 
     # 3. Tasks (pending, overdue deadlines, high priority, recently completed)
-    all_tasks = task_service.list_tasks()
+    all_tasks = task_service.list_tasks(user_id=_owner_uid) if _owner_uid else []
     pending_tasks = [t for t in all_tasks if t.status == "pending"]
     completed_tasks = [t for t in all_tasks if t.status == "completed"]
 
@@ -293,7 +295,7 @@ def generate_daily_briefing(
     ]
 
     # 5. Active goals, milestone progress, linked tasks, and blocked/overdue goal steps
-    all_goals = goal_service.list_goals()
+    all_goals = goal_service.list_goals(user_id=_owner_uid) if _owner_uid else []
     active_goals_raw = [g for g in all_goals if g.status == "active"]
     active_goals: list[BriefingItem] = []
     goal_due_cutoff = now_utc + timedelta(hours=48)
@@ -430,7 +432,9 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
     insights: list[ProactiveInsight] = []
 
     # 1. Overdue & approaching reminders
-    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso)
+    from backend.app.services import auth_service
+    _owner_uid = auth_service.resolve_session_user_id({"sub": "owner"})
+    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
     for rem in overdue_rems:
         iid = f"overdue-reminder-{rem.id}"
         if iid not in dismissed:
@@ -446,7 +450,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
                 )
             )
 
-    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso)
+    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
     soon_cutoff = now_utc + timedelta(hours=2)
     for rem in upcoming_rems:
         rem_dt = datetime.fromisoformat(rem.remind_at_utc).astimezone(timezone.utc)
@@ -466,7 +470,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
                 )
 
     # 2. Overdue tasks, approaching deadlines, and unscheduled high-priority tasks
-    pending_tasks = [t for t in task_service.list_tasks() if t.status == "pending"]
+    pending_tasks = [t for t in (task_service.list_tasks(user_id=_owner_uid) if _owner_uid else []) if t.status == "pending"]
     deadline_cutoff = now_utc + timedelta(hours=24)
     for t in pending_tasks:
         if t.deadline:
@@ -556,7 +560,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
     local_dt, _ = _parse_reference_now(local_now)
     local_tz = local_dt.tzinfo or timezone.utc
     goal_due_cutoff = now_utc + timedelta(hours=48)
-    for g in goal_service.list_goals():
+    for g in (goal_service.list_goals(user_id=_owner_uid) if _owner_uid else []):
         if g.status != "active":
             continue
         blocked_steps = [s for s in g.steps if s.status == "blocked"]

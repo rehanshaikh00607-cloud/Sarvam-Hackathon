@@ -161,37 +161,44 @@ def _build_workspace_context(local_now: str | None = None) -> str:
         pass
 
     try:
-        pending_tasks = [t for t in task_service.list_tasks() if t.status == "pending"][:5]
-        if pending_tasks:
-            t_str = "; ".join(
-                f"#{t.id} {t.title} [priority={t.priority}]"
-                + (f" [deadline={t.deadline}]" if t.deadline else "")
-                for t in pending_tasks
-            )
-            lines.append(f"Pending tasks: {t_str}")
+        from backend.app.services import auth_service
+        uid = auth_service.resolve_session_user_id({"sub": "owner"})
+        if uid is not None:
+            pending_tasks = [t for t in task_service.list_tasks(user_id=uid) if t.status == "pending"][:5]
+            if pending_tasks:
+                t_str = "; ".join(
+                    f"#{t.id} {t.title} [priority={t.priority}]"
+                    + (f" [deadline={t.deadline}]" if t.deadline else "")
+                    for t in pending_tasks
+                )
+                lines.append(f"Pending tasks: {t_str}")
     except Exception:
         pass
 
     try:
-        reminders = reminder_service.list_reminders("upcoming")[:5]
-        if reminders:
-            r_str = "; ".join(
-                f"#{r.id} {r.title} ({r.remind_at_utc})" for r in reminders
-            )
-            lines.append(f"Upcoming reminders: {r_str}")
+        from backend.app.services import auth_service
+        uid = auth_service.resolve_session_user_id({"sub": "owner"})
+        if uid is not None:
+            reminders = reminder_service.list_reminders("upcoming", user_id=uid)[:5]
+            if reminders:
+                r_str = "; ".join(
+                    f"#{r.id} {r.title} ({r.remind_at_utc})" for r in reminders
+                )
+                lines.append(f"Upcoming reminders: {r_str}")
     except Exception:
         pass
 
     try:
-        from backend.app.services import goal_service
-
-        active_goals = [g for g in goal_service.list_goals() if g.status == "active"][:5]
-        if active_goals:
-            g_str = "; ".join(
-                f"#{g.id} {g.title} ({g.completed_steps}/{g.total_steps} steps)"
-                for g in active_goals
-            )
-            lines.append(f"Active goals: {g_str}")
+        from backend.app.services import auth_service, goal_service
+        uid = auth_service.resolve_session_user_id({"sub": "owner"})
+        if uid is not None:
+            active_goals = [g for g in goal_service.list_goals(user_id=uid) if g.status == "active"][:5]
+            if active_goals:
+                g_str = "; ".join(
+                    f"#{g.id} {g.title} ({g.completed_steps}/{g.total_steps} steps)"
+                    for g in active_goals
+                )
+                lines.append(f"Active goals: {g_str}")
     except Exception:
         pass
 

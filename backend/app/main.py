@@ -4,7 +4,7 @@ import os
 from pathlib import Path as FsPath, PurePosixPath
 from typing import Any
 from urllib.parse import unquote
-from fastapi import FastAPI, HTTPException, Path, Query, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -569,7 +569,10 @@ def create_agent_plan(payload: PlanRequest) -> PlanResponse:
     response_model=ExecuteTaskResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def execute_approved_task(payload: ExecuteTaskRequest) -> ExecuteTaskResponse:
+def execute_approved_task(
+    payload: ExecuteTaskRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> ExecuteTaskResponse:
     """Persist a user-approved task in SQLite and return an execution receipt."""
     task = task_service.create_task(
         TaskCreate(
@@ -577,27 +580,34 @@ def execute_approved_task(payload: ExecuteTaskRequest) -> ExecuteTaskResponse:
             description=payload.description,
             deadline=payload.deadline,
             priority=payload.priority,
-        )
+        ),
+        user_id=user_id,
     )
     return ExecuteTaskResponse(status="executed", tool="tasks", task=task)
 
 
 @app.post("/api/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
-def create_task(payload: TaskCreate) -> TaskResponse:
+def create_task(
+    payload: TaskCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> TaskResponse:
     """Create a persistent task."""
-    return task_service.create_task(payload)
+    return task_service.create_task(payload, user_id=user_id)
 
 
 @app.get("/api/tasks", response_model=list[TaskResponse])
-def list_tasks() -> list[TaskResponse]:
+def list_tasks(user_id: int = Depends(get_required_user_id)) -> list[TaskResponse]:
     """List all tasks."""
-    return task_service.list_tasks()
+    return task_service.list_tasks(user_id=user_id)
 
 
 @app.get("/api/tasks/{task_id}", response_model=TaskResponse)
-def get_task(task_id: int = Path(..., gt=0)) -> TaskResponse:
+def get_task(
+    task_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> TaskResponse:
     """Retrieve a single task by ID."""
-    task = task_service.get_task(task_id)
+    task = task_service.get_task(task_id, user_id=user_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
     return task
@@ -607,10 +617,11 @@ def get_task(task_id: int = Path(..., gt=0)) -> TaskResponse:
 def update_task(
     payload: TaskUpdate,
     task_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> TaskResponse:
     """Update one or more fields on an existing task."""
     try:
-        task = task_service.update_task(task_id, payload)
+        task = task_service.update_task(task_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if task is None:
@@ -619,18 +630,24 @@ def update_task(
 
 
 @app.patch("/api/tasks/{task_id}/complete", response_model=TaskResponse)
-def complete_task(task_id: int = Path(..., gt=0)) -> TaskResponse:
+def complete_task(
+    task_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> TaskResponse:
     """Mark an existing task as completed."""
-    task = task_service.complete_task(task_id)
+    task = task_service.complete_task(task_id, user_id=user_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
     return task
 
 
 @app.delete("/api/tasks/{task_id}")
-def delete_task(task_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_task(
+    task_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a task by ID."""
-    deleted = task_service.delete_task(task_id)
+    deleted = task_service.delete_task(task_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
     return {"status": "deleted", "id": task_id}
@@ -1279,19 +1296,25 @@ def interpret_reminder(payload: ReminderInterpretRequest) -> ReminderInterpretRe
     response_model=ReminderResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_reminder(payload: ReminderCreate) -> ReminderResponse:
+def create_reminder(
+    payload: ReminderCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> ReminderResponse:
     """Create a persistent one-time reminder stored in UTC."""
-    return reminder_service.create_reminder(payload)
+    return reminder_service.create_reminder(payload, user_id=user_id)
 
 
 @app.get("/api/reminders", response_model=list[ReminderResponse])
 def list_reminders(
     filter_type: ReminderFilter = Query(default="all", alias="filter"),
     now_utc: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[ReminderResponse]:
     """List reminders filtered by all, upcoming, overdue, due, completed, or dismissed."""
     try:
-        return reminder_service.list_reminders(filter_type=filter_type, now_utc=now_utc)
+        return reminder_service.list_reminders(
+            filter_type=filter_type, now_utc=now_utc, user_id=user_id
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1299,10 +1322,13 @@ def list_reminders(
 @app.get("/api/reminders/upcoming", response_model=list[ReminderResponse])
 def list_upcoming_reminders(
     now_utc: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[ReminderResponse]:
     """Retrieve pending reminders scheduled in the future (UTC)."""
     try:
-        return reminder_service.list_reminders(filter_type="upcoming", now_utc=now_utc)
+        return reminder_service.list_reminders(
+            filter_type="upcoming", now_utc=now_utc, user_id=user_id
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1310,10 +1336,13 @@ def list_upcoming_reminders(
 @app.get("/api/reminders/overdue", response_model=list[ReminderResponse])
 def list_overdue_reminders(
     now_utc: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[ReminderResponse]:
     """Retrieve pending reminders whose scheduled UTC time has passed."""
     try:
-        return reminder_service.list_reminders(filter_type="overdue", now_utc=now_utc)
+        return reminder_service.list_reminders(
+            filter_type="overdue", now_utc=now_utc, user_id=user_id
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1321,18 +1350,22 @@ def list_overdue_reminders(
 @app.get("/api/reminders/due", response_model=list[ReminderResponse])
 def list_due_reminders(
     now_utc: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[ReminderResponse]:
     """Retrieve pending reminders due for notification."""
     try:
-        return reminder_service.list_due_reminders(now_utc=now_utc)
+        return reminder_service.list_due_reminders(now_utc=now_utc, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/reminders/{reminder_id}", response_model=ReminderResponse)
-def get_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
+def get_reminder(
+    reminder_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> ReminderResponse:
     """Retrieve a single reminder by ID."""
-    reminder = reminder_service.get_reminder(reminder_id)
+    reminder = reminder_service.get_reminder(reminder_id, user_id=user_id)
     if reminder is None:
         raise HTTPException(
             status_code=404, detail=f"Reminder {reminder_id} not found."
@@ -1344,10 +1377,11 @@ def get_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
 def update_reminder(
     payload: ReminderUpdate,
     reminder_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> ReminderResponse:
     """Update an existing reminder."""
     try:
-        reminder = reminder_service.update_reminder(reminder_id, payload)
+        reminder = reminder_service.update_reminder(reminder_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if reminder is None:
@@ -1358,9 +1392,12 @@ def update_reminder(
 
 
 @app.post("/api/reminders/{reminder_id}/complete", response_model=ReminderResponse)
-def complete_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
+def complete_reminder(
+    reminder_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> ReminderResponse:
     """Mark a reminder as completed."""
-    reminder = reminder_service.complete_reminder(reminder_id)
+    reminder = reminder_service.complete_reminder(reminder_id, user_id=user_id)
     if reminder is None:
         raise HTTPException(
             status_code=404, detail=f"Reminder {reminder_id} not found."
@@ -1369,9 +1406,12 @@ def complete_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
 
 
 @app.post("/api/reminders/{reminder_id}/dismiss", response_model=ReminderResponse)
-def dismiss_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
+def dismiss_reminder(
+    reminder_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> ReminderResponse:
     """Dismiss a reminder without deleting its history."""
-    reminder = reminder_service.dismiss_reminder(reminder_id)
+    reminder = reminder_service.dismiss_reminder(reminder_id, user_id=user_id)
     if reminder is None:
         raise HTTPException(
             status_code=404, detail=f"Reminder {reminder_id} not found."
@@ -1380,9 +1420,12 @@ def dismiss_reminder(reminder_id: int = Path(..., gt=0)) -> ReminderResponse:
 
 
 @app.delete("/api/reminders/{reminder_id}")
-def delete_reminder(reminder_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_reminder(
+    reminder_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a reminder by ID."""
-    deleted = reminder_service.delete_reminder(reminder_id)
+    deleted = reminder_service.delete_reminder(reminder_id, user_id=user_id)
     if not deleted:
         raise HTTPException(
             status_code=404, detail=f"Reminder {reminder_id} not found."
@@ -1580,10 +1623,13 @@ def update_proactive_settings(
 
 
 @app.post("/api/goals/plan", response_model=GoalBreakdownResponse)
-def plan_goal(payload: GoalPlanRequest) -> GoalBreakdownResponse:
+def plan_goal(
+    payload: GoalPlanRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> GoalBreakdownResponse:
     """Generate a structured goal breakdown without persisting or executing."""
     try:
-        return goal_service.plan_goal(payload.instruction)
+        return goal_service.plan_goal(payload.instruction, user_id=user_id)
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
@@ -1593,32 +1639,44 @@ def plan_goal(payload: GoalPlanRequest) -> GoalBreakdownResponse:
 
 
 @app.post("/api/goals", response_model=GoalResponse, status_code=status.HTTP_201_CREATED)
-def create_goal(payload: GoalCreate) -> GoalResponse:
+def create_goal(
+    payload: GoalCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> GoalResponse:
     """Persist an approved goal and its ordered milestone steps."""
-    return goal_service.create_goal(payload)
+    try:
+        return goal_service.create_goal(payload, user_id=user_id)
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "not found" in msg.lower() else 422
+        raise HTTPException(status_code=code, detail=msg) from exc
 
 
 @app.get("/api/goals", response_model=list[GoalResponse])
-def list_goals() -> list[GoalResponse]:
+def list_goals(user_id: int = Depends(get_required_user_id)) -> list[GoalResponse]:
     """List persisted goals with deterministic progress."""
-    return goal_service.list_goals()
+    return goal_service.list_goals(user_id=user_id)
 
 
 @app.get("/api/goals/follow-through", response_model=FollowThroughReport)
 def get_goals_follow_through(
     local_now: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> FollowThroughReport:
     """Return deterministic follow-through alerts across active goals."""
     try:
-        return goal_service.analyze_follow_through(local_now=local_now)
+        return goal_service.analyze_follow_through(local_now=local_now, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/goals/{goal_id}", response_model=GoalResponse)
-def get_goal(goal_id: int = Path(..., gt=0)) -> GoalResponse:
+def get_goal(
+    goal_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> GoalResponse:
     """Retrieve a persisted goal by ID."""
-    goal = goal_service.get_goal(goal_id)
+    goal = goal_service.get_goal(goal_id, user_id=user_id)
     if goal is None:
         raise HTTPException(status_code=404, detail=f"Goal {goal_id} not found.")
     return goal
@@ -1628,10 +1686,11 @@ def get_goal(goal_id: int = Path(..., gt=0)) -> GoalResponse:
 def update_goal_status(
     payload: GoalStatusUpdate,
     goal_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> GoalResponse:
     """Pause, resume, cancel, or complete a goal (blocks completion if steps remain)."""
     try:
-        goal = goal_service.update_goal_status(goal_id, payload)
+        goal = goal_service.update_goal_status(goal_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if goal is None:
@@ -1644,12 +1703,17 @@ def update_goal_step(
     payload: GoalStepUpdate,
     goal_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> GoalResponse:
     """Update a goal step's status or linked task/workflow."""
     try:
-        goal = goal_service.update_goal_step(goal_id, step_id, payload)
+        goal = goal_service.update_goal_step(goal_id, step_id, payload, user_id=user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "not found" in msg.lower() else 422
+        raise HTTPException(status_code=code, detail=msg) from exc
     if goal is None:
         raise HTTPException(status_code=404, detail=f"Goal {goal_id} not found.")
     return goal
@@ -1660,11 +1724,12 @@ def execute_goal_step(
     payload: GoalStepExecuteRequest,
     goal_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> GoalResponse:
     """Execute an approved goal step via the Unified AI Execution Engine."""
     try:
         return goal_service.execute_goal_step_via_workflow(
-            goal_id, step_id, payload.approved, local_now=payload.local_now
+            goal_id, step_id, payload.approved, local_now=payload.local_now, user_id=user_id
         )
     except ValueError as exc:
         msg = str(exc)
