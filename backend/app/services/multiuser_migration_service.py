@@ -931,9 +931,6 @@ def migrate_postgres_to_multiuser(
         except Exception:
             conn.rollback()
             raise
-        finally:
-            conn.execute("PRAGMA legacy_alter_table = OFF")
-            conn.execute("PRAGMA foreign_keys = ON")
 
         stats = [
             TableMigrationStats(
