@@ -112,7 +112,11 @@ from backend.app.services import (
     voice_service,
     workflow_service,
 )
-from backend.app.services.auth_service import AuthConfigurationError
+from backend.app.services.auth_service import (
+    AuthConfigurationError,
+    AuthValidationError,
+    DuplicateEmailError,
+)
 from backend.app.services.voice_service import VoiceUnsupportedLanguageError
 from backend.app.services.tool_registry import (
     ToolExecutionError,
@@ -164,6 +168,7 @@ _allowed_origins = [
 _PUBLIC_API_ROUTES = frozenset(
     {
         ("POST", "/api/auth/login"),
+        ("POST", "/api/auth/register"),
         ("POST", "/api/auth/logout"),
         ("GET", "/api/auth/status"),
     }
@@ -212,11 +217,15 @@ async def enforce_owner_authentication(request: Request, call_next):
         return await call_next(request)
 
     token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
-    if auth_service.verify_session_token(token) is None:
+    session_payload = auth_service.verify_session_token(token)
+    if session_payload is None:
         return JSONResponse(
             status_code=401,
             content={"detail": "Authentication required."},
         )
+    request.state.session = session_payload
+    request.state.user_id = session_payload.get("user_id")
+    request.state.user_role = session_payload.get("role")
 
     rate_rule = _AI_ENDPOINT_RATE_LIMITS.get((request.method, path))
     if rate_rule is not None:
@@ -248,7 +257,19 @@ if _allowed_origins:
 
 
 class OwnerLoginRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
     password: str = Field(..., min_length=1, max_length=512)
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=512)
+    display_name: str | None = Field(default=None, max_length=100)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=512)
+    new_password: str = Field(..., min_length=1, max_length=512)
 
 
 def _should_use_secure_cookie(request: Request) -> bool:
@@ -297,11 +318,105 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client and request.client.host else "unknown"
 
 
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key=auth_service.SESSION_COOKIE_NAME,
+        value=token,
+        max_age=auth_service.get_session_ttl_seconds(),
+        httponly=True,
+        secure=_should_use_secure_cookie(request),
+        samesite="lax",
+        path="/",
+    )
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register_account(
+    payload: RegisterRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    """Register a new user account when signup is enabled and issue a session cookie."""
+    _load_root_dotenv()
+    if not auth_service.is_registration_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Public registration is disabled.",
+        )
+
+    client_ip = _get_client_ip(request)
+    retry_after = auth_service.check_endpoint_rate_limit(
+        "/api/auth/register",
+        client_ip,
+        max_requests=10,
+        window_seconds=300,
+    )
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many registration attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        user_dict, token = auth_service.register_user(
+            email=payload.email,
+            password=payload.password,
+            display_name=payload.display_name,
+        )
+    except AuthConfigurationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service is not configured.",
+        ) from exc
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AuthValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    existing_token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
+    if existing_token:
+        auth_service.revoke_session_token(existing_token)
+
+    _set_session_cookie(response, request, token)
+    return {"authenticated": True, "user": user_dict}
+
+
 @app.post("/api/auth/login")
-def owner_login(payload: OwnerLoginRequest, request: Request, response: Response) -> dict[str, bool]:
-    """Authenticate the owner password and issue a signed HttpOnly session cookie."""
+def owner_login(payload: OwnerLoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Authenticate an email/password user or legacy owner password and issue a session cookie."""
     _load_root_dotenv()
     client_ip = _get_client_ip(request)
+
+    if payload.email is not None and payload.email.strip():
+        norm_key = f"{client_ip}:{payload.email.strip().lower()}"
+        retry_after = auth_service.check_login_rate_limit(norm_key) or auth_service.check_login_rate_limit(client_ip)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed login attempts. Please try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        try:
+            auth_result = auth_service.authenticate_user(payload.email, payload.password)
+        except AuthConfigurationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication service is not configured.",
+            ) from exc
+
+        if auth_result is None:
+            auth_service.record_failed_login(norm_key)
+            auth_service.record_failed_login(client_ip)
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+        user_dict, token = auth_result
+        auth_service.clear_login_failures(norm_key)
+        auth_service.clear_login_failures(client_ip)
+        existing_token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
+        if existing_token:
+            auth_service.revoke_session_token(existing_token)
+        _set_session_cookie(response, request, token)
+        return {"authenticated": True, "user": user_dict}
+
     retry_after = auth_service.check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
@@ -327,16 +442,76 @@ def owner_login(payload: OwnerLoginRequest, request: Request, response: Response
     if existing_token:
         auth_service.revoke_session_token(existing_token)
 
-    response.set_cookie(
+    _set_session_cookie(response, request, token)
+    return {"authenticated": True}
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    """Return the currently authenticated user profile without sensitive fields."""
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        return {
+            "id": None,
+            "email": None,
+            "display_name": "Owner",
+            "role": "owner",
+            "is_active": True,
+        }
+    user = auth_service.get_user_by_id(int(user_id))
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return user
+
+
+@app.post("/api/auth/change-password")
+def change_password(
+    payload: ChangePasswordRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    """Change password for an authenticated user and revoke all prior sessions."""
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Password change is only available for database-backed user accounts.",
+        )
+    try:
+        result = auth_service.change_user_password(
+            user_id=int(user_id),
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+        )
+    except AuthValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+    user_dict, new_token = result
+    old_token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
+    if old_token:
+        auth_service.revoke_session_token(old_token)
+    _set_session_cookie(response, request, new_token)
+    return {"authenticated": True, "user": user_dict}
+
+
+@app.post("/api/auth/logout-all")
+def logout_all_sessions(request: Request, response: Response) -> dict[str, bool]:
+    """Invalidate all active sessions for the current user and clear cookie."""
+    token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
+    if token:
+        auth_service.revoke_session_token(token)
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is not None:
+        auth_service.revoke_all_user_sessions(int(user_id))
+    response.delete_cookie(
         key=auth_service.SESSION_COOKIE_NAME,
-        value=token,
-        max_age=auth_service.get_session_ttl_seconds(),
         httponly=True,
         secure=_should_use_secure_cookie(request),
         samesite="lax",
         path="/",
     )
-    return {"authenticated": True}
+    return {"authenticated": False}
 
 
 @app.post("/api/auth/logout")
