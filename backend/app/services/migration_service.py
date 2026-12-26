@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 from backend.app import db
+from backend.app.services.sarvam_service import _load_root_dotenv
 
 # Strict topological order: parent tables before dependent child tables.
 MIGRATION_TABLE_ORDER: tuple[str, ...] = (
@@ -328,6 +329,7 @@ def _cli(argv: list[str] | None = None) -> int:
         help="Skip interactive confirmation prompt when --execute is set.",
     )
     args = parser.parse_args(argv)
+    _load_root_dotenv()
 
     if not db.is_postgres_configured():
         print(

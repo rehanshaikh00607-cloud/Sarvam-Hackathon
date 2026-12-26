@@ -3,6 +3,9 @@ from fastapi.testclient import TestClient
 
 from backend.app.services import auth_service
 
+# Prevent _load_root_dotenv() from loading production Neon DATABASE_URL during SQLite tests.
+os.environ.setdefault("DATABASE_URL", "")
+
 TEST_OWNER_PASSWORD = "doit-test-owner-password-123"
 TEST_SESSION_SECRET = "doit-test-session-secret-0123456789abcdef0123456789abcdef"
 TEST_PASSWORD_HASH = auth_service.hash_password(TEST_OWNER_PASSWORD, iterations=100_000)

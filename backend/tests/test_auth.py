@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from backend.app import db, main
 from backend.app.services import auth_service
 
+os.environ.setdefault("DATABASE_URL", "")
+
 
 class OwnerAuthenticationTests(unittest.TestCase):
     def setUp(self) -> None:
