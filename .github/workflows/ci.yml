@@ -86,3 +86,175 @@ jobs:
             test "$(id -u)" -ne 0
             echo "Image verification passed as non-root uid=$(id -u)."
           '
+
+      - name: Docker runtime, auth & SQLite persistence smoke test
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import http.cookiejar
+          import json
+          import os
+          import secrets
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+
+          password = secrets.token_urlsafe(18)
+          salt = secrets.token_bytes(16)
+          dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+          pw_hash = (
+              "pbkdf2_sha256$100000$"
+              + base64.urlsafe_b64encode(salt).rstrip(b"=").decode("ascii")
+              + "$"
+              + base64.urlsafe_b64encode(dk).rstrip(b"=").decode("ascii")
+          )
+          session_secret = secrets.token_urlsafe(48)
+
+          env = os.environ.copy()
+          env["SARVAM_API_KEY"] = "qa-ci-placeholder-key"
+          env["DOIT_OWNER_PASSWORD_HASH"] = pw_hash
+          env["DOIT_SESSION_SECRET"] = session_secret
+
+          project = "doit-ci-qa"
+          base = "http://127.0.0.1:8000"
+
+          def compose(*args: str, capture: bool = False) -> str:
+              res = subprocess.run(
+                  ["docker", "compose", "-p", project, *args],
+                  env=env,
+                  check=True,
+                  text=True,
+                  capture_output=capture,
+              )
+              return res.stdout.strip() if capture else ""
+
+          def req(path: str, method: str = "GET", body: dict | None = None, headers: dict | None = None, opener=None):
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              hdrs = dict(headers or {})
+              if body is not None:
+                  hdrs["Content-Type"] = "application/json"
+              r = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+              fn = opener.open if opener else urllib.request.urlopen
+              try:
+                  with fn(r, timeout=5) as resp:
+                      return resp.status, dict(resp.headers), resp.read().decode("utf-8", errors="replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, dict(e.headers), e.read().decode("utf-8", errors="replace")
+
+          def wait_health() -> None:
+              for _ in range(40):
+                  try:
+                      st, _, body = req("/health")
+                      if st == 200 and json.loads(body).get("status") == "ok":
+                          return
+                  except Exception:
+                      pass
+                  time.sleep(0.5)
+              raise RuntimeError("Container /health did not become ready in time")
+
+          try:
+              compose("up", "-d", "--build")
+              wait_health()
+
+              uid = compose("exec", "-T", "doit-ai", "id", "-u", capture=True)
+              assert int(uid) != 0, f"Expected non-root uid, got {uid}"
+
+              for spa in ("/", "/missions"):
+                  st, _, body = req(spa)
+                  assert st == 200 and "<!doctype html>" in body.lower(), f"{spa} -> {st}"
+
+              st, _, body = req("/api/auth/status")
+              assert st == 200 and json.loads(body) == {"authenticated": False, "auth_configured": True}, (st, body)
+
+              for prot in ("/api/tasks", "/api/missions"):
+                  st, _, _ = req(prot)
+                  assert st == 401, f"Expected 401 for {prot}, got {st}"
+
+              for sens in ("/.env", "/doit_ai.db", "/backend/doit_ai.db", "/docs", "/openapi.json"):
+                  st, _, _ = req(sens)
+                  assert st == 404, f"Expected 404 for {sens}, got {st}"
+
+              # Login 1 (active session)
+              st, hdrs, _ = req(
+                  "/api/auth/login",
+                  method="POST",
+                  body={"password": password},
+                  headers={"X-Forwarded-Proto": "https", "Host": "127.0.0.1:8000"},
+              )
+              assert st == 200, f"Login failed: {st}"
+              set_cookie = hdrs.get("Set-Cookie") or hdrs.get("set-cookie") or ""
+              assert "doit_session=" in set_cookie and "HttpOnly" in set_cookie and "Secure" in set_cookie and "samesite=lax" in set_cookie.lower(), set_cookie
+              session1 = set_cookie.split("doit_session=", 1)[1].split(";", 1)[0]
+              auth_hdrs = {"Cookie": f"doit_session={session1}"}
+
+              # Unknown API route authenticated -> 404
+              st, _, _ = req("/api/nonexistent", headers=auth_hdrs)
+              assert st == 404, f"Expected 404 for /api/nonexistent, got {st}"
+
+              # Create task + mission
+              st, _, t_body = req("/api/tasks", method="POST", body={"title": "CI Persistence QA Task"}, headers=auth_hdrs)
+              assert st == 201, f"Create task failed: {st} {t_body}"
+              task_id = json.loads(t_body)["id"]
+
+              st, _, m_body = req(
+                  "/api/missions",
+                  method="POST",
+                  body={
+                      "objective": "Verify CI SQLite persistence",
+                      "title": "CI Persistence Mission",
+                      "steps": [
+                          {
+                              "step_number": 1,
+                              "title": "Create QA note",
+                              "description": "Create QA note",
+                              "tool_name": "create_document",
+                              "input_json": {"title": "QA", "content": "CI", "document_type": "note"},
+                              "depends_on": [],
+                              "requires_approval": True,
+                          }
+                      ],
+                  },
+                  headers=auth_hdrs,
+              )
+              assert st == 201, f"Create mission failed: {st} {m_body}"
+              mission_id = json.loads(m_body)["id"]
+
+              # Login 2 and logout (to test revocation persistence across restart)
+              st, hdrs2, _ = req("/api/auth/login", method="POST", body={"password": password})
+              assert st == 200
+              sc2 = hdrs2.get("Set-Cookie") or hdrs2.get("set-cookie") or ""
+              revoked_cookie_val = sc2.split("doit_session=", 1)[1].split(";", 1)[0]
+              st, _, _ = req("/api/auth/logout", method="POST", headers={"Cookie": f"doit_session={revoked_cookie_val}"})
+              assert st == 200
+
+              # Restart container without deleting volume
+              compose("restart", "doit-ai")
+              wait_health()
+
+              st, _, tasks_after = req("/api/tasks", headers=auth_hdrs)
+              assert st == 200 and any(t["id"] == task_id for t in json.loads(tasks_after)), tasks_after
+
+              st, _, missions_after = req("/api/missions", headers=auth_hdrs)
+              assert st == 200 and any(m["id"] == mission_id for m in json.loads(missions_after)), missions_after
+
+              # Revoked pre-restart token must still be rejected with 401
+              st, _, _ = req("/api/tasks", headers={"Cookie": f"doit_session={revoked_cookie_val}"})
+              assert st == 401, f"Expected 401 for revoked token after restart, got {st}"
+
+              # SQLite integrity & FK checks inside container
+              integrity = compose(
+                  "exec",
+                  "-T",
+                  "doit-ai",
+                  "python",
+                  "-c",
+                  "import sqlite3; c=sqlite3.connect('/data/doit_ai.db'); print(c.execute('PRAGMA integrity_check;').fetchall(), c.execute('PRAGMA foreign_key_check;').fetchall())",
+                  capture=True,
+              )
+              assert "[('ok',)] []" in integrity, f"SQLite check failed: {integrity}"
+              print("Docker runtime, auth & persistence smoke test PASSED!")
+          finally:
+              subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--remove-orphans"], env=env, check=False)
+          PY
