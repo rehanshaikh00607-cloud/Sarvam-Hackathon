@@ -109,6 +109,26 @@ In production mode, FastAPI serves `frontend/dist/index.html` for all SPA routes
   docker compose up -d doit-ai
   ```
 
+## Safe SQLite-to-PostgreSQL Migration
+
+To migrate existing SQLite data (`backend/doit_ai.db`) into PostgreSQL (`DATABASE_URL` in `.env` or environment) without modifying the source SQLite database:
+
+```bash
+# 1. Back up PostgreSQL before migrating (if target already has data)
+pg_dump "$DATABASE_URL" -Fc -f doit_pg_pre_migration.dump
+
+# 2. Preview table counts in dry-run mode (default; makes zero writes)
+.venv/bin/python -m backend.app.services.migration_service --sqlite-path backend/doit_ai.db
+
+# 3. Execute migration (prompts to type MIGRATE; refuses non-empty tables by default)
+.venv/bin/python -m backend.app.services.migration_service --sqlite-path backend/doit_ai.db --execute
+
+# 4. Safe idempotent resume if only missing records should be inserted (ON CONFLICT DO NOTHING)
+.venv/bin/python -m backend.app.services.migration_service --sqlite-path backend/doit_ai.db --execute --resume
+```
+
+- **Rollback:** The migration runs in a single PostgreSQL transaction and rolls back automatically on any failure or mismatch; if needed after completion, restore from `doit_pg_pre_migration.dump` (`pg_restore`) or keep using the untouched `backend/doit_ai.db` with `DATABASE_URL` unset.
+
 ## Docker Production Deployment
 
 The repository includes a multi-stage `Dockerfile`, `.dockerignore`, `.env.example`, and `docker-compose.yml` that:
