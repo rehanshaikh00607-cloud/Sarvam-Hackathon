@@ -330,6 +330,26 @@ def _set_session_cookie(response: Response, request: Request, token: str) -> Non
     )
 
 
+def get_required_user_id(request: Request) -> int:
+    """Resolve the verified authenticated user's database ID from the session.
+
+    Never reads user_id from query parameters, request bodies, or headers, and
+    never auto-creates or falls back to another user account.
+    """
+    session_payload = getattr(request.state, "session", None)
+    if session_payload is None:
+        token = request.cookies.get(auth_service.SESSION_COOKIE_NAME, "")
+        session_payload = auth_service.verify_session_token(token)
+
+    user_id = auth_service.resolve_session_user_id(session_payload)
+    if user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
+    return user_id
+
+
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
 def register_account(
     payload: RegisterRequest, request: Request, response: Response

@@ -341,6 +341,57 @@ def get_user_by_id(user_id: int) -> dict[str, Any] | None:
         return _user_public_dict(row)
 
 
+def resolve_session_user_id(session_payload: dict[str, Any] | None) -> int | None:
+    """Resolve a verified session payload to an active database users.id, or None.
+
+    Never auto-creates users and never falls back to another account.
+    """
+    if not isinstance(session_payload, dict):
+        return None
+
+    sub = session_payload.get("sub")
+    if not isinstance(sub, str) or not sub:
+        return None
+
+    if sub == "owner":
+        configured_email = os.environ.get("DOIT_OWNER_EMAIL", "").strip().lower()
+        with get_connection() as conn:
+            if configured_email:
+                rows = conn.execute(
+                    "SELECT id, is_active FROM users WHERE role = 'owner' AND email = ?",
+                    (configured_email,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, is_active FROM users WHERE role = 'owner' ORDER BY id ASC"
+                ).fetchall()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        if not bool(row["is_active"]):
+            return None
+        return int(row["id"])
+
+    if not sub.isdigit():
+        return None
+
+    user_id = int(sub)
+    ver = session_payload.get("ver")
+    if not isinstance(ver, int):
+        return None
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, is_active, token_version FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    if row is None or not bool(row["is_active"]):
+        return None
+    if int(row["token_version"]) != ver:
+        return None
+    return int(row["id"])
+
+
 def authenticate_owner(password: str) -> str | None:
     """Verify owner password and return a signed session token, or None if invalid."""
     password_hash, secret = require_auth_configured()
