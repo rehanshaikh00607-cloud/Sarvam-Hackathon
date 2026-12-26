@@ -8,7 +8,15 @@ from typing import Any, Iterator
 _DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "doit_ai.db"
 DB_PATH = Path(os.environ.get("DOIT_DB_PATH", str(_DEFAULT_DB_PATH)))
 _TABLES_WITHOUT_ID = frozenset(
-    {"revoked_sessions", "dismissed_insights", "agent_memory_dismissals"}
+    {
+        "revoked_sessions",
+        "dismissed_insights",
+        "agent_memory_dismissals",
+        "document_execution_receipts",
+        "email_execution_receipts",
+        "research_execution_receipts",
+        "calendar_execution_receipts",
+    }
 )
 _INSERT_TABLE_RE = re.compile(r"^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
 
