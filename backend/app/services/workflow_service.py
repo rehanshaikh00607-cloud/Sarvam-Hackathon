@@ -98,10 +98,17 @@ def _build_final_report(
     return "\n".join(lines)
 
 
-def get_workflow(workflow_id: int) -> WorkflowResponse | None:
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
+def get_workflow(workflow_id: int, *, user_id: int) -> WorkflowResponse | None:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         wf_row = conn.execute(
-            "SELECT * FROM agent_workflows WHERE id = ?", (workflow_id,)
+            "SELECT * FROM agent_workflows WHERE id = ? AND user_id = ?", (workflow_id, uid)
         ).fetchone()
         if wf_row is None:
             return None
@@ -116,10 +123,11 @@ def get_workflow(workflow_id: int) -> WorkflowResponse | None:
     return _row_to_workflow(wf_row, [_row_to_step(r) for r in step_rows])
 
 
-def list_workflows() -> list[WorkflowResponse]:
+def list_workflows(*, user_id: int) -> list[WorkflowResponse]:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         wf_rows = conn.execute(
-            "SELECT * FROM agent_workflows ORDER BY id DESC"
+            "SELECT * FROM agent_workflows WHERE user_id = ? ORDER BY id DESC", (uid,)
         ).fetchall()
         results: list[WorkflowResponse] = []
         for wf_row in wf_rows:
@@ -137,8 +145,9 @@ def list_workflows() -> list[WorkflowResponse]:
     return results
 
 
-def _build_workspace_context(local_now: str | None = None) -> str:
-    """Summarize active tasks, upcoming events, reminders, and goals for planning."""
+def _build_workspace_context(local_now: str | None = None, *, user_id: int) -> str:
+    """Summarize active tasks, upcoming events, reminders, and goals for user_id."""
+    uid = _require_valid_user_id(user_id)
     lines: list[str] = []
     try:
         ref_dt = (
@@ -151,6 +160,7 @@ def _build_workspace_context(local_now: str | None = None) -> str:
         events = calendar_service.list_events(
             start_after=ref_dt.astimezone(timezone.utc).isoformat(),
             status="scheduled",
+            user_id=uid,
         )[:5]
         if events:
             ev_str = "; ".join(
@@ -161,44 +171,36 @@ def _build_workspace_context(local_now: str | None = None) -> str:
         pass
 
     try:
-        from backend.app.services import auth_service
-        uid = auth_service.resolve_session_user_id({"sub": "owner"})
-        if uid is not None:
-            pending_tasks = [t for t in task_service.list_tasks(user_id=uid) if t.status == "pending"][:5]
-            if pending_tasks:
-                t_str = "; ".join(
-                    f"#{t.id} {t.title} [priority={t.priority}]"
-                    + (f" [deadline={t.deadline}]" if t.deadline else "")
-                    for t in pending_tasks
-                )
-                lines.append(f"Pending tasks: {t_str}")
+        pending_tasks = [t for t in task_service.list_tasks(user_id=uid) if t.status == "pending"][:5]
+        if pending_tasks:
+            t_str = "; ".join(
+                f"#{t.id} {t.title} [priority={t.priority}]"
+                + (f" [deadline={t.deadline}]" if t.deadline else "")
+                for t in pending_tasks
+            )
+            lines.append(f"Pending tasks: {t_str}")
     except Exception:
         pass
 
     try:
-        from backend.app.services import auth_service
-        uid = auth_service.resolve_session_user_id({"sub": "owner"})
-        if uid is not None:
-            reminders = reminder_service.list_reminders("upcoming", user_id=uid)[:5]
-            if reminders:
-                r_str = "; ".join(
-                    f"#{r.id} {r.title} ({r.remind_at_utc})" for r in reminders
-                )
-                lines.append(f"Upcoming reminders: {r_str}")
+        reminders = reminder_service.list_reminders("upcoming", user_id=uid)[:5]
+        if reminders:
+            r_str = "; ".join(
+                f"#{r.id} {r.title} ({r.remind_at_utc})" for r in reminders
+            )
+            lines.append(f"Upcoming reminders: {r_str}")
     except Exception:
         pass
 
     try:
-        from backend.app.services import auth_service, goal_service
-        uid = auth_service.resolve_session_user_id({"sub": "owner"})
-        if uid is not None:
-            active_goals = [g for g in goal_service.list_goals(user_id=uid) if g.status == "active"][:5]
-            if active_goals:
-                g_str = "; ".join(
-                    f"#{g.id} {g.title} ({g.completed_steps}/{g.total_steps} steps)"
-                    for g in active_goals
-                )
-                lines.append(f"Active goals: {g_str}")
+        from backend.app.services import goal_service
+        active_goals = [g for g in goal_service.list_goals(user_id=uid) if g.status == "active"][:5]
+        if active_goals:
+            g_str = "; ".join(
+                f"#{g.id} {g.title} ({g.completed_steps}/{g.total_steps} steps)"
+                for g in active_goals
+            )
+            lines.append(f"Active goals: {g_str}")
     except Exception:
         pass
 
@@ -207,11 +209,12 @@ def _build_workspace_context(local_now: str | None = None) -> str:
     return "<workspace_context>\n" + "\n".join(lines) + "\n</workspace_context>"
 
 
-def plan_workflow(payload: WorkflowPlanRequest) -> WorkflowPlanResponse:
+def plan_workflow(payload: WorkflowPlanRequest, *, user_id: int) -> WorkflowPlanResponse:
     """Generate and validate a workflow plan without persisting or executing tools."""
-    relevant_memories = memory_service.search_memories(payload.instruction)
+    uid = _require_valid_user_id(user_id)
+    relevant_memories = memory_service.search_memories(payload.instruction, user_id=uid)
     memory_ctx = memory_service.format_memories_for_planner(relevant_memories)
-    workspace_ctx = _build_workspace_context(payload.local_now)
+    workspace_ctx = _build_workspace_context(payload.local_now, user_id=uid)
     history = (
         [t.model_dump() for t in payload.conversation_history]
         if payload.conversation_history
@@ -247,8 +250,11 @@ def create_workflow_from_plan(
     clarification_question: str | None = None,
     needs_clarification: bool = False,
     auto_run: bool = True,
+    *,
+    user_id: int,
 ) -> WorkflowResponse:
-    """Persist and optionally run a pre-validated workflow plan."""
+    """Persist and optionally run a pre-validated workflow plan owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     if not needs_clarification:
         for step in steps:
             if step.tool_name not in TOOL_REGISTRY:
@@ -262,12 +268,13 @@ def create_workflow_from_plan(
         cursor = conn.execute(
             """
             INSERT INTO agent_workflows (
-                user_instruction, goal, status, clarification_question,
+                user_id, user_instruction, goal, status, clarification_question,
                 created_at, updated_at, completed_at, final_report
             )
-            VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
             """,
             (
+                uid,
                 instruction,
                 goal,
                 "pending",
@@ -303,18 +310,19 @@ def create_workflow_from_plan(
                 )
 
     if needs_clarification or not auto_run:
-        wf = get_workflow(workflow_id)
+        wf = get_workflow(workflow_id, user_id=uid)
         assert wf is not None
         return wf
 
-    return run_workflow(workflow_id)
+    return run_workflow(workflow_id, user_id=uid)
 
 
-def create_workflow(payload: WorkflowCreateRequest) -> WorkflowResponse:
+def create_workflow(payload: WorkflowCreateRequest, *, user_id: int) -> WorkflowResponse:
     """Plan a structured workflow with Sarvam 105B and persist it in SQLite."""
-    relevant_memories = memory_service.search_memories(payload.instruction)
+    uid = _require_valid_user_id(user_id)
+    relevant_memories = memory_service.search_memories(payload.instruction, user_id=uid)
     memory_ctx = memory_service.format_memories_for_planner(relevant_memories)
-    workspace_ctx = _build_workspace_context(payload.local_now)
+    workspace_ctx = _build_workspace_context(payload.local_now, user_id=uid)
     history = (
         [t.model_dump() for t in payload.conversation_history]
         if payload.conversation_history
@@ -335,6 +343,7 @@ def create_workflow(payload: WorkflowCreateRequest) -> WorkflowResponse:
         clarification_question=plan.clarification_question,
         needs_clarification=plan.needs_clarification,
         auto_run=payload.auto_run,
+        user_id=uid,
     )
 
 
@@ -343,16 +352,19 @@ def _mark_workflow_state(
     status: str,
     completed_at: str | None = None,
     final_report: str | None = None,
+    *,
+    user_id: int,
 ) -> None:
+    uid = _require_valid_user_id(user_id)
     now = _utc_now_iso()
     with get_connection() as conn:
         conn.execute(
             """
             UPDATE agent_workflows
             SET status = ?, updated_at = ?, completed_at = ?, final_report = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (status, now, completed_at, final_report, workflow_id),
+            (status, now, completed_at, final_report, workflow_id, uid),
         )
         if status == "completed":
             conn.execute(
@@ -362,8 +374,9 @@ def _mark_workflow_state(
                     completed_at = COALESCE(completed_at, ?),
                     updated_at = ?
                 WHERE linked_workflow_id = ?
+                  AND goal_id IN (SELECT id FROM agent_goals WHERE user_id = ?)
                 """,
-                (now, now, workflow_id),
+                (now, now, workflow_id, uid),
             )
         elif status in ("failed", "cancelled", "partially_completed"):
             conn.execute(
@@ -372,21 +385,23 @@ def _mark_workflow_state(
                 SET status = 'blocked',
                     completed_at = NULL,
                     updated_at = ?
-                WHERE linked_workflow_id = ? AND status != 'completed'
+                WHERE linked_workflow_id = ?
+                  AND status != 'completed'
+                  AND goal_id IN (SELECT id FROM agent_goals WHERE user_id = ?)
                 """,
-                (now, workflow_id),
+                (now, workflow_id, uid),
             )
         if status in ("completed", "failed", "cancelled", "partially_completed"):
             conn.execute(
                 """
                 UPDATE agent_goals
                 SET updated_at = ?
-                WHERE id IN (
+                WHERE user_id = ? AND id IN (
                     SELECT DISTINCT goal_id FROM agent_goal_steps
                     WHERE linked_workflow_id = ?
                 )
                 """,
-                (now, workflow_id),
+                (now, uid, workflow_id),
             )
 
 
@@ -420,9 +435,10 @@ def _skip_remaining_dependent_steps(
                 failed_step_numbers.add(row["step_number"])
 
 
-def run_workflow(workflow_id: int) -> WorkflowResponse:
+def run_workflow(workflow_id: int, *, user_id: int) -> WorkflowResponse:
     """Execute eligible pending workflow steps sequentially with idempotency."""
-    wf = get_workflow(workflow_id)
+    uid = _require_valid_user_id(user_id)
+    wf = get_workflow(workflow_id, user_id=uid)
     if wf is None:
         raise ValueError(f"Workflow {workflow_id} not found.")
     if wf.clarification_question or not wf.steps:
@@ -430,10 +446,10 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
     if wf.status in ("completed", "cancelled", "failed"):
         return wf
 
-    _mark_workflow_state(workflow_id, "running")
+    _mark_workflow_state(workflow_id, "running", user_id=uid)
 
     while True:
-        wf = get_workflow(workflow_id)
+        wf = get_workflow(workflow_id, user_id=uid)
         assert wf is not None
 
         # Handle interrupted 'running' steps from a prior crash safely.
@@ -443,8 +459,8 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
             if tool and tool.idempotent_on_retry and interrupted.output_data is None:
                 with get_connection() as conn:
                     conn.execute(
-                        "UPDATE agent_workflow_steps SET status = 'pending', retry_count = retry_count + 1 WHERE id = ?",
-                        (interrupted.id,),
+                        "UPDATE agent_workflow_steps SET status = 'pending', retry_count = retry_count + 1 WHERE id = ? AND workflow_id = ?",
+                        (interrupted.id, workflow_id),
                     )
                 continue
             err_msg = (
@@ -455,12 +471,12 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                     """
                     UPDATE agent_workflow_steps
                     SET status = 'failed', error_message = ?
-                    WHERE id = ?
+                    WHERE id = ? AND workflow_id = ?
                     """,
-                    (err_msg, interrupted.id),
+                    (err_msg, interrupted.id, workflow_id),
                 )
             _skip_remaining_dependent_steps(workflow_id, {interrupted.step_number})
-            wf = get_workflow(workflow_id)
+            wf = get_workflow(workflow_id, user_id=uid)
             assert wf is not None
             has_completed = any(s.status == "completed" for s in wf.steps)
             final_status = "partially_completed" if has_completed else "failed"
@@ -470,8 +486,9 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                 final_status,
                 completed_at=now,
                 final_report=_build_final_report(wf.goal, final_status, wf.steps),
+                user_id=uid,
             )
-            res = get_workflow(workflow_id)
+            res = get_workflow(workflow_id, user_id=uid)
             assert res is not None
             return res
 
@@ -492,9 +509,9 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                         UPDATE agent_workflow_steps
                         SET status = 'skipped',
                             error_message = 'Skipped because a prerequisite step did not complete.'
-                        WHERE id = ?
+                        WHERE id = ? AND workflow_id = ?
                         """,
-                        (step.id,),
+                        (step.id, workflow_id),
                     )
                 failed_or_skipped.add(step.step_number)
                 continue
@@ -504,7 +521,7 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
 
         if next_step is None:
             # Refresh after any skips
-            wf = get_workflow(workflow_id)
+            wf = get_workflow(workflow_id, user_id=uid)
             assert wf is not None
             has_completed = any(s.status == "completed" for s in wf.steps)
             has_failed_or_skipped = any(
@@ -520,8 +537,9 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                 final_status,
                 completed_at=now,
                 final_report=_build_final_report(wf.goal, final_status, wf.steps),
+                user_id=uid,
             )
-            res = get_workflow(workflow_id)
+            res = get_workflow(workflow_id, user_id=uid)
             assert res is not None
             return res
 
@@ -529,8 +547,8 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
         if next_step.output_data is not None:
             with get_connection() as conn:
                 conn.execute(
-                    "UPDATE agent_workflow_steps SET status = 'completed' WHERE id = ?",
-                    (next_step.id,),
+                    "UPDATE agent_workflow_steps SET status = 'completed' WHERE id = ? AND workflow_id = ?",
+                    (next_step.id, workflow_id),
                 )
             continue
 
@@ -538,11 +556,11 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
         if next_step.requires_approval and next_step.approved_at is None:
             with get_connection() as conn:
                 conn.execute(
-                    "UPDATE agent_workflow_steps SET status = 'awaiting_approval' WHERE id = ?",
-                    (next_step.id,),
+                    "UPDATE agent_workflow_steps SET status = 'awaiting_approval' WHERE id = ? AND workflow_id = ?",
+                    (next_step.id, workflow_id),
                 )
-            _mark_workflow_state(workflow_id, "awaiting_approval")
-            res = get_workflow(workflow_id)
+            _mark_workflow_state(workflow_id, "awaiting_approval", user_id=uid)
+            res = get_workflow(workflow_id, user_id=uid)
             assert res is not None
             return res
 
@@ -552,12 +570,13 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                 """
                 UPDATE agent_workflow_steps
                 SET status = 'running', started_at = COALESCE(started_at, ?)
-                WHERE id = ?
+                WHERE id = ? AND workflow_id = ?
                 """,
-                (now, next_step.id),
+                (now, next_step.id, workflow_id),
             )
 
         context: dict[str, Any] = {
+            "user_id": uid,
             "workflow_id": workflow_id,
             "idempotency_key": next_step.idempotency_key,
             "prior_outputs": [
@@ -580,9 +599,9 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                         output_json = ?,
                         completed_at = ?,
                         error_message = NULL
-                    WHERE id = ?
+                    WHERE id = ? AND workflow_id = ?
                     """,
-                    (json.dumps(output), done_at, next_step.id),
+                    (json.dumps(output), done_at, next_step.id, workflow_id),
                 )
         except (ToolExecutionError, ToolNotRegisteredError) as exc:
             with get_connection() as conn:
@@ -592,12 +611,12 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                     SET status = 'failed',
                         error_message = ?,
                         retry_count = retry_count + 1
-                    WHERE id = ?
+                    WHERE id = ? AND workflow_id = ?
                     """,
-                    (str(exc), next_step.id),
+                    (str(exc), next_step.id, workflow_id),
                 )
             _skip_remaining_dependent_steps(workflow_id, {next_step.step_number})
-            wf = get_workflow(workflow_id)
+            wf = get_workflow(workflow_id, user_id=uid)
             assert wf is not None
             has_completed = any(s.status == "completed" for s in wf.steps)
             final_status = "partially_completed" if has_completed else "failed"
@@ -607,8 +626,9 @@ def run_workflow(workflow_id: int) -> WorkflowResponse:
                 final_status,
                 completed_at=done_at,
                 final_report=_build_final_report(wf.goal, final_status, wf.steps),
+                user_id=uid,
             )
-            res = get_workflow(workflow_id)
+            res = get_workflow(workflow_id, user_id=uid)
             assert res is not None
             return res
 
@@ -618,9 +638,12 @@ def approve_workflow_step(
     step_id: int,
     approved: bool,
     modified_inputs: dict[str, Any] | None = None,
+    *,
+    user_id: int,
 ) -> WorkflowResponse:
     """Explicitly approve or reject a paused step and resume if approved."""
-    wf = get_workflow(workflow_id)
+    uid = _require_valid_user_id(user_id)
+    wf = get_workflow(workflow_id, user_id=uid)
     if wf is None:
         raise ValueError(f"Workflow {workflow_id} not found.")
 
@@ -644,12 +667,12 @@ def approve_workflow_step(
                 UPDATE agent_workflow_steps
                 SET status = 'skipped',
                     error_message = 'Step rejected by user.'
-                WHERE id = ?
+                WHERE id = ? AND workflow_id = ?
                 """,
-                (step_id,),
+                (step_id, workflow_id),
             )
         _skip_remaining_dependent_steps(workflow_id, {step.step_number})
-        return run_workflow(workflow_id)
+        return run_workflow(workflow_id, user_id=uid)
 
     new_inputs = step.input_data
     if modified_inputs is not None:
@@ -667,16 +690,17 @@ def approve_workflow_step(
             SET approved_at = COALESCE(approved_at, ?),
                 input_json = ?,
                 status = 'pending'
-            WHERE id = ?
+            WHERE id = ? AND workflow_id = ?
             """,
-            (now, json.dumps(new_inputs), step_id),
+            (now, json.dumps(new_inputs), step_id, workflow_id),
         )
-    return run_workflow(workflow_id)
+    return run_workflow(workflow_id, user_id=uid)
 
 
-def cancel_workflow(workflow_id: int) -> WorkflowResponse | None:
+def cancel_workflow(workflow_id: int, *, user_id: int) -> WorkflowResponse | None:
     """Cancel a workflow and mark unexecuted steps as skipped."""
-    wf = get_workflow(workflow_id)
+    uid = _require_valid_user_id(user_id)
+    wf = get_workflow(workflow_id, user_id=uid)
     if wf is None:
         return None
     if wf.status in ("completed", "cancelled", "failed"):
@@ -693,20 +717,22 @@ def cancel_workflow(workflow_id: int) -> WorkflowResponse | None:
             """,
             (workflow_id,),
         )
-    refreshed = get_workflow(workflow_id)
+    refreshed = get_workflow(workflow_id, user_id=uid)
     assert refreshed is not None
     _mark_workflow_state(
         workflow_id,
         "cancelled",
         completed_at=now,
         final_report=_build_final_report(refreshed.goal, "cancelled", refreshed.steps),
+        user_id=uid,
     )
-    return get_workflow(workflow_id)
+    return get_workflow(workflow_id, user_id=uid)
 
 
-def retry_workflow_step(workflow_id: int, step_id: int) -> WorkflowResponse:
+def retry_workflow_step(workflow_id: int, step_id: int, *, user_id: int) -> WorkflowResponse:
     """Safely retry an eligible failed step while enforcing idempotency and bounds."""
-    wf = get_workflow(workflow_id)
+    uid = _require_valid_user_id(user_id)
+    wf = get_workflow(workflow_id, user_id=uid)
     if wf is None:
         raise ValueError(f"Workflow {workflow_id} not found.")
 
@@ -755,9 +781,9 @@ def retry_workflow_step(workflow_id: int, step_id: int) -> WorkflowResponse:
             UPDATE agent_workflow_steps
             SET status = 'pending',
                 error_message = NULL
-            WHERE id = ?
+            WHERE id = ? AND workflow_id = ?
             """,
-            (step_id,),
+            (step_id, workflow_id),
         )
         # Re-open downstream steps that were skipped due to this failed step.
         conn.execute(
@@ -772,5 +798,5 @@ def retry_workflow_step(workflow_id: int, step_id: int) -> WorkflowResponse:
             """,
             (workflow_id, step.step_number),
         )
-    _mark_workflow_state(workflow_id, "running", completed_at=None, final_report=None)
-    return run_workflow(workflow_id)
+    _mark_workflow_state(workflow_id, "running", completed_at=None, final_report=None, user_id=uid)
+    return run_workflow(workflow_id, user_id=uid)

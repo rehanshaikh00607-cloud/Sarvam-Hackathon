@@ -30,8 +30,15 @@ def _row_to_receipt(row: sqlite3.Row) -> EmailReceiptResponse:
     )
 
 
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
 def create_receipt(
     *,
+    user_id: int,
     purpose: str,
     recipient_context: str | None,
     generation_status: GenerationStatus,
@@ -39,7 +46,8 @@ def create_receipt(
     save_status: SaveStatus = "pending",
     error_message: str | None = None,
 ) -> EmailReceiptResponse:
-    """Persist a new email execution receipt in SQLite."""
+    """Persist a new email execution receipt owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     execution_id = str(uuid.uuid4())
     executed_at = _utc_now_iso()
     with get_connection() as conn:
@@ -47,6 +55,7 @@ def create_receipt(
             """
             INSERT INTO email_execution_receipts (
                 execution_id,
+                user_id,
                 purpose,
                 recipient_context,
                 generation_status,
@@ -56,10 +65,11 @@ def create_receipt(
                 error_message,
                 executed_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             """,
             (
                 execution_id,
+                uid,
                 purpose,
                 recipient_context,
                 generation_status,
@@ -70,27 +80,30 @@ def create_receipt(
             ),
         )
         row = conn.execute(
-            "SELECT * FROM email_execution_receipts WHERE execution_id = ?",
-            (execution_id,),
+            "SELECT * FROM email_execution_receipts WHERE execution_id = ? AND user_id = ?",
+            (execution_id, uid),
         ).fetchone()
     return _row_to_receipt(row)
 
 
-def get_receipt(execution_id: str) -> EmailReceiptResponse | None:
-    """Fetch a single email execution receipt by execution_id."""
+def get_receipt(execution_id: str, *, user_id: int) -> EmailReceiptResponse | None:
+    """Fetch a single email execution receipt by execution_id owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM email_execution_receipts WHERE execution_id = ?",
-            (execution_id,),
+            "SELECT * FROM email_execution_receipts WHERE execution_id = ? AND user_id = ?",
+            (execution_id, uid),
         ).fetchone()
     return _row_to_receipt(row) if row is not None else None
 
 
-def list_receipts() -> list[EmailReceiptResponse]:
-    """List all email execution receipts ordered newest first."""
+def list_receipts(*, user_id: int) -> list[EmailReceiptResponse]:
+    """List all email execution receipts owned by user_id ordered newest first."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM email_execution_receipts ORDER BY executed_at DESC"
+            "SELECT * FROM email_execution_receipts WHERE user_id = ? ORDER BY executed_at DESC",
+            (uid,),
         ).fetchall()
     return [_row_to_receipt(row) for row in rows]
 
@@ -98,12 +111,14 @@ def list_receipts() -> list[EmailReceiptResponse]:
 def update_receipt_save_result(
     execution_id: str,
     *,
+    user_id: int,
     saved_email_id: int | None,
     save_status: SaveStatus,
     generated_subject: str,
     error_message: str | None = None,
 ) -> EmailReceiptResponse | None:
-    """Update an email execution receipt after a save attempt."""
+    """Update an email execution receipt owned by user_id after a save attempt."""
+    uid = _require_valid_user_id(user_id)
     executed_at = _utc_now_iso()
     with get_connection() as conn:
         cursor = conn.execute(
@@ -114,7 +129,7 @@ def update_receipt_save_result(
                 generated_subject = ?,
                 error_message = ?,
                 executed_at = ?
-            WHERE execution_id = ?
+            WHERE execution_id = ? AND user_id = ?
             """,
             (
                 saved_email_id,
@@ -123,12 +138,13 @@ def update_receipt_save_result(
                 error_message,
                 executed_at,
                 execution_id,
+                uid,
             ),
         )
         if cursor.rowcount == 0:
             return None
         row = conn.execute(
-            "SELECT * FROM email_execution_receipts WHERE execution_id = ?",
-            (execution_id,),
+            "SELECT * FROM email_execution_receipts WHERE execution_id = ? AND user_id = ?",
+            (execution_id, uid),
         ).fetchone()
     return _row_to_receipt(row)

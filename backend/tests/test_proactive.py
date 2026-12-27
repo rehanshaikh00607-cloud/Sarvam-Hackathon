@@ -191,9 +191,12 @@ class ProactiveBriefingAndInsightsTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO agent_workflows (
-                    user_instruction, goal, status, created_at, updated_at
+                    user_id, user_instruction, goal, status, created_at, updated_at
                 )
-                VALUES (?, ?, 'failed', ?, ?)
+                VALUES (
+                    (SELECT id FROM users WHERE role = 'owner' LIMIT 1),
+                    ?, ?, 'failed', ?, ?
+                )
                 """,
                 (
                     "Deploy staging",

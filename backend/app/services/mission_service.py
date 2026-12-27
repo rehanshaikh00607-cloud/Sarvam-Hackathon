@@ -125,17 +125,24 @@ def _map_workflow_status_to_mission(
     return mapping.get(wf_status, "active")
 
 
-def _sync_mission_from_workflow_id(mission_id: int) -> None:
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
+def _sync_mission_from_workflow_id(mission_id: int, *, user_id: int) -> None:
     """Deterministically sync mission and step states from its linked workflow."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         m_row = conn.execute(
-            "SELECT * FROM missions WHERE id = ?", (mission_id,)
+            "SELECT * FROM missions WHERE id = ? AND user_id = ?", (mission_id, uid)
         ).fetchone()
         if m_row is None or m_row["linked_workflow_id"] is None:
             return
         wf_id = int(m_row["linked_workflow_id"])
 
-    wf = workflow_service.get_workflow(wf_id)
+    wf = workflow_service.get_workflow(wf_id, user_id=uid)
     if wf is None:
         return
 
@@ -145,7 +152,7 @@ def _sync_mission_from_workflow_id(mission_id: int) -> None:
 
     with get_connection() as conn:
         m_row = conn.execute(
-            "SELECT * FROM missions WHERE id = ?", (mission_id,)
+            "SELECT * FROM missions WHERE id = ? AND user_id = ?", (mission_id, uid)
         ).fetchone()
         assert m_row is not None
         step_rows = conn.execute(
@@ -175,7 +182,7 @@ def _sync_mission_from_workflow_id(mission_id: int) -> None:
                     linked_resource_id = COALESCE(?, linked_resource_id),
                     completed_at = ?,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND mission_id = ?
                 """,
                 (
                     wf_step.status,
@@ -187,6 +194,7 @@ def _sync_mission_from_workflow_id(mission_id: int) -> None:
                     wf_step.completed_at,
                     now,
                     s_row["id"],
+                    mission_id,
                 ),
             )
 
@@ -214,17 +222,18 @@ def _sync_mission_from_workflow_id(mission_id: int) -> None:
                 final_report = ?,
                 completed_at = ?,
                 updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (new_status, wf.final_report, completed_at, now, mission_id),
+            (new_status, wf.final_report, completed_at, now, mission_id, uid),
         )
 
 
-def plan_mission(payload: MissionPlanRequest) -> MissionPlanResponse:
+def plan_mission(payload: MissionPlanRequest, *, user_id: int) -> MissionPlanResponse:
     """Use Sarvam 105B + workspace context to generate an editable mission plan."""
-    relevant_memories = memory_service.search_memories(payload.objective)
+    uid = _require_valid_user_id(user_id)
+    relevant_memories = memory_service.search_memories(payload.objective, user_id=uid)
     memory_ctx = memory_service.format_memories_for_planner(relevant_memories)
-    workspace_ctx = workflow_service._build_workspace_context(payload.local_now)
+    workspace_ctx = workflow_service._build_workspace_context(payload.local_now, user_id=uid)
     history = (
         [t.model_dump() for t in payload.conversation_history]
         if payload.conversation_history
@@ -253,8 +262,9 @@ def plan_mission(payload: MissionPlanRequest) -> MissionPlanResponse:
     return plan
 
 
-def create_mission(payload: MissionCreateRequest) -> MissionResponse:
-    """Persist a mission and optionally start executing it via the workflow engine."""
+def create_mission(payload: MissionCreateRequest, *, user_id: int) -> MissionResponse:
+    """Persist a mission owned by user_id and optionally start executing it."""
+    uid = _require_valid_user_id(user_id)
     if not payload.steps and not payload.clarification_question:
         raise ValueError("Mission must include at least one step or a clarification question.")
 
@@ -268,13 +278,14 @@ def create_mission(payload: MissionCreateRequest) -> MissionResponse:
         cursor = conn.execute(
             """
             INSERT INTO missions (
-                title, description, objective, status, priority, deadline,
+                user_id, title, description, objective, status, priority, deadline,
                 detected_language, clarification_question, linked_workflow_id,
                 final_report, created_at, updated_at, completed_at
             )
-            VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)
+            VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)
             """,
             (
+                uid,
                 payload.title,
                 payload.description,
                 payload.objective,
@@ -313,18 +324,19 @@ def create_mission(payload: MissionCreateRequest) -> MissionResponse:
             )
 
     if payload.auto_start and payload.steps and not payload.clarification_question:
-        return start_mission(mission_id)
+        return start_mission(mission_id, user_id=uid)
 
-    mission = get_mission(mission_id)
+    mission = get_mission(mission_id, user_id=uid)
     assert mission is not None
     return mission
 
 
-def get_mission(mission_id: int) -> MissionResponse | None:
-    _sync_mission_from_workflow_id(mission_id)
+def get_mission(mission_id: int, *, user_id: int) -> MissionResponse | None:
+    uid = _require_valid_user_id(user_id)
+    _sync_mission_from_workflow_id(mission_id, user_id=uid)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM missions WHERE id = ?", (mission_id,)
+            "SELECT * FROM missions WHERE id = ? AND user_id = ?", (mission_id, uid)
         ).fetchone()
         if row is None:
             return None
@@ -335,24 +347,26 @@ def get_mission(mission_id: int) -> MissionResponse | None:
     return _build_mission_response(row, step_rows)
 
 
-def list_missions() -> list[MissionResponse]:
+def list_missions(*, user_id: int) -> list[MissionResponse]:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT id FROM missions ORDER BY id DESC"
+            "SELECT id FROM missions WHERE user_id = ? ORDER BY id DESC", (uid,)
         ).fetchall()
     results: list[MissionResponse] = []
     for r in rows:
-        m = get_mission(int(r["id"]))
+        m = get_mission(int(r["id"]), user_id=uid)
         if m is not None:
             results.append(m)
     return results
 
 
 def update_draft_step(
-    mission_id: int, step_id: int, payload: MissionStepUpdate
+    mission_id: int, step_id: int, payload: MissionStepUpdate, *, user_id: int
 ) -> MissionResponse | None:
     """Allow editing step title, description, or inputs while mission is in draft."""
-    mission = get_mission(mission_id)
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         return None
     if mission.status != "draft":
@@ -386,15 +400,16 @@ def update_draft_step(
             ),
         )
         conn.execute(
-            "UPDATE missions SET updated_at = ? WHERE id = ?",
-            (now, mission_id),
+            "UPDATE missions SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, mission_id, uid),
         )
-    return get_mission(mission_id)
+    return get_mission(mission_id, user_id=uid)
 
 
-def start_mission(mission_id: int) -> MissionResponse:
+def start_mission(mission_id: int, *, user_id: int) -> MissionResponse:
     """Start executing a draft mission by creating and running a linked workflow."""
-    mission = get_mission(mission_id)
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         raise LookupError(f"Mission {mission_id} not found.")
     if mission.linked_workflow_id is not None:
@@ -420,6 +435,7 @@ def start_mission(mission_id: int) -> MissionResponse:
         goal=mission.title,
         steps=wf_steps,
         auto_run=False,
+        user_id=uid,
     )
     wf_step_by_num = {ws.step_number: ws.id for ws in wf.steps}
     now = _utc_now_iso()
@@ -428,31 +444,32 @@ def start_mission(mission_id: int) -> MissionResponse:
             """
             UPDATE missions
             SET linked_workflow_id = ?, status = 'active', updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (wf.id, now, mission_id),
+            (wf.id, now, mission_id, uid),
         )
         for ms in mission.steps:
             conn.execute(
                 """
                 UPDATE mission_steps
                 SET linked_workflow_step_id = ?, updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND mission_id = ?
                 """,
-                (wf_step_by_num.get(ms.step_number), now, ms.id),
+                (wf_step_by_num.get(ms.step_number), now, ms.id, mission_id),
             )
 
-    workflow_service.run_workflow(wf.id)
-    updated = get_mission(mission_id)
+    workflow_service.run_workflow(wf.id, user_id=uid)
+    updated = get_mission(mission_id, user_id=uid)
     assert updated is not None
     return updated
 
 
 def approve_mission_step(
-    mission_id: int, step_id: int, payload: MissionApproveStepRequest
+    mission_id: int, step_id: int, payload: MissionApproveStepRequest, *, user_id: int
 ) -> MissionResponse:
     """Explicitly approve and run a mission step via its linked workflow step."""
-    mission = get_mission(mission_id)
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         raise LookupError(f"Mission {mission_id} not found.")
     if mission.status == "paused":
@@ -471,15 +488,17 @@ def approve_mission_step(
         step.linked_workflow_step_id,
         approved=payload.approved,
         modified_inputs=payload.modified_inputs,
+        user_id=uid,
     )
-    updated = get_mission(mission_id)
+    updated = get_mission(mission_id, user_id=uid)
     assert updated is not None
     return updated
 
 
-def retry_mission_step(mission_id: int, step_id: int) -> MissionResponse:
+def retry_mission_step(mission_id: int, step_id: int, *, user_id: int) -> MissionResponse:
     """Safely retry a failed mission step via its linked workflow step."""
-    mission = get_mission(mission_id)
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         raise LookupError(f"Mission {mission_id} not found.")
     if mission.status == "paused":
@@ -498,15 +517,16 @@ def retry_mission_step(mission_id: int, step_id: int) -> MissionResponse:
         )
 
     workflow_service.retry_workflow_step(
-        mission.linked_workflow_id, step.linked_workflow_step_id
+        mission.linked_workflow_id, step.linked_workflow_step_id, user_id=uid
     )
-    updated = get_mission(mission_id)
+    updated = get_mission(mission_id, user_id=uid)
     assert updated is not None
     return updated
 
 
-def pause_mission(mission_id: int) -> MissionResponse | None:
-    mission = get_mission(mission_id)
+def pause_mission(mission_id: int, *, user_id: int) -> MissionResponse | None:
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         return None
     if mission.status in ("completed", "cancelled"):
@@ -514,14 +534,15 @@ def pause_mission(mission_id: int) -> MissionResponse | None:
     now = _utc_now_iso()
     with get_connection() as conn:
         conn.execute(
-            "UPDATE missions SET status = 'paused', updated_at = ? WHERE id = ?",
-            (now, mission_id),
+            "UPDATE missions SET status = 'paused', updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, mission_id, uid),
         )
-    return get_mission(mission_id)
+    return get_mission(mission_id, user_id=uid)
 
 
-def resume_mission(mission_id: int) -> MissionResponse | None:
-    mission = get_mission(mission_id)
+def resume_mission(mission_id: int, *, user_id: int) -> MissionResponse | None:
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         return None
     if mission.status != "paused":
@@ -531,16 +552,17 @@ def resume_mission(mission_id: int) -> MissionResponse | None:
     now = _utc_now_iso()
     with get_connection() as conn:
         conn.execute(
-            "UPDATE missions SET status = 'active', updated_at = ? WHERE id = ?",
-            (now, mission_id),
+            "UPDATE missions SET status = 'active', updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, mission_id, uid),
         )
     if mission.linked_workflow_id is not None:
-        workflow_service.run_workflow(mission.linked_workflow_id)
-    return get_mission(mission_id)
+        workflow_service.run_workflow(mission.linked_workflow_id, user_id=uid)
+    return get_mission(mission_id, user_id=uid)
 
 
-def cancel_mission(mission_id: int) -> MissionResponse | None:
-    mission = get_mission(mission_id)
+def cancel_mission(mission_id: int, *, user_id: int) -> MissionResponse | None:
+    uid = _require_valid_user_id(user_id)
+    mission = get_mission(mission_id, user_id=uid)
     if mission is None:
         return None
     if mission.status == "completed":
@@ -549,11 +571,11 @@ def cancel_mission(mission_id: int) -> MissionResponse | None:
         return mission
     now = _utc_now_iso()
     if mission.linked_workflow_id is not None:
-        workflow_service.cancel_workflow(mission.linked_workflow_id)
+        workflow_service.cancel_workflow(mission.linked_workflow_id, user_id=uid)
     with get_connection() as conn:
         conn.execute(
-            "UPDATE missions SET status = 'cancelled', updated_at = ? WHERE id = ?",
-            (now, mission_id),
+            "UPDATE missions SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, mission_id, uid),
         )
         conn.execute(
             """
@@ -563,10 +585,13 @@ def cancel_mission(mission_id: int) -> MissionResponse | None:
             """,
             (now, mission_id),
         )
-    return get_mission(mission_id)
+    return get_mission(mission_id, user_id=uid)
 
 
-def delete_mission(mission_id: int) -> bool:
+def delete_mission(mission_id: int, *, user_id: int) -> bool:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
-        cursor = conn.execute("DELETE FROM missions WHERE id = ?", (mission_id,))
+        cursor = conn.execute(
+            "DELETE FROM missions WHERE id = ? AND user_id = ?", (mission_id, uid)
+        )
         return cursor.rowcount > 0

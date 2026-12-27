@@ -362,15 +362,23 @@ def _row_to_receipt(row: sqlite3.Row) -> ResearchReceiptResponse:
     )
 
 
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
 def _save_failed_receipt(
     *,
+    user_id: int,
     query: str,
     search_status: ResearchSearchStatus,
     source_count: int,
     synthesis_status: ResearchSynthesisStatus,
     error_message: str,
 ) -> ResearchReceiptResponse:
-    """Persist a failed research execution receipt without creating a success record."""
+    """Persist a failed research execution receipt owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     execution_id = str(uuid.uuid4())
     executed_at = _utc_now_iso()
     with get_connection() as conn:
@@ -378,6 +386,7 @@ def _save_failed_receipt(
             """
             INSERT INTO research_execution_receipts (
                 execution_id,
+                user_id,
                 query,
                 search_status,
                 source_count,
@@ -386,10 +395,11 @@ def _save_failed_receipt(
                 error_message,
                 executed_at
             )
-            VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
             """,
             (
                 execution_id,
+                uid,
                 query,
                 search_status,
                 source_count,
@@ -399,8 +409,8 @@ def _save_failed_receipt(
             ),
         )
         row = conn.execute(
-            "SELECT * FROM research_execution_receipts WHERE execution_id = ?",
-            (execution_id,),
+            "SELECT * FROM research_execution_receipts WHERE execution_id = ? AND user_id = ?",
+            (execution_id, uid),
         ).fetchone()
     return _row_to_receipt(row)
 
@@ -409,8 +419,11 @@ def execute_research(
     query: str,
     max_results: int = 5,
     provider: SearchProvider | None = None,
+    *,
+    user_id: int,
 ) -> ResearchExecuteResponse:
     """Run web search, synthesize retrieved sources with Sarvam, and persist record + receipt."""
+    uid = _require_valid_user_id(user_id)
     normalized_query = " ".join(query.split())
     active_provider = provider or get_search_provider()
 
@@ -418,6 +431,7 @@ def execute_research(
         sources = active_provider.search(normalized_query, max_results=max_results)
     except SearchConfigurationError as exc:
         _save_failed_receipt(
+            user_id=uid,
             query=normalized_query,
             search_status="failed",
             source_count=0,
@@ -427,6 +441,7 @@ def execute_research(
         raise
     except SearchProviderError as exc:
         _save_failed_receipt(
+            user_id=uid,
             query=normalized_query,
             search_status="failed",
             source_count=0,
@@ -442,12 +457,13 @@ def execute_research(
             cursor = conn.execute(
                 """
                 INSERT INTO research_records (
-                    query, summary, findings_json, sources_json,
+                    user_id, query, summary, findings_json, sources_json,
                     conflicts, conclusion, status, error_message, created_at
                 )
-                VALUES (?, ?, ?, ?, NULL, NULL, ?, NULL, ?)
+                VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)
                 """,
                 (
+                    uid,
                     normalized_query,
                     "No web search results were found for this query.",
                     "[]",
@@ -460,13 +476,14 @@ def execute_research(
             conn.execute(
                 """
                 INSERT INTO research_execution_receipts (
-                    execution_id, query, search_status, source_count,
+                    execution_id, user_id, query, search_status, source_count,
                     synthesis_status, research_record_id, error_message, executed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
                 (
                     execution_id,
+                    uid,
                     normalized_query,
                     "empty",
                     0,
@@ -476,11 +493,12 @@ def execute_research(
                 ),
             )
             record_row = conn.execute(
-                "SELECT * FROM research_records WHERE id = ?", (record_id,)
+                "SELECT * FROM research_records WHERE id = ? AND user_id = ?",
+                (record_id, uid),
             ).fetchone()
             receipt_row = conn.execute(
-                "SELECT * FROM research_execution_receipts WHERE execution_id = ?",
-                (execution_id,),
+                "SELECT * FROM research_execution_receipts WHERE execution_id = ? AND user_id = ?",
+                (execution_id, uid),
             ).fetchone()
         return ResearchExecuteResponse(
             record=_row_to_record(record_row),
@@ -491,6 +509,7 @@ def execute_research(
         synthesis = synthesize_research(normalized_query, sources)
     except (SarvamConfigurationError, SarvamUpstreamError) as exc:
         _save_failed_receipt(
+            user_id=uid,
             query=normalized_query,
             search_status="succeeded",
             source_count=len(sources),
@@ -508,12 +527,13 @@ def execute_research(
         cursor = conn.execute(
             """
             INSERT INTO research_records (
-                query, summary, findings_json, sources_json,
+                user_id, query, summary, findings_json, sources_json,
                 conflicts, conclusion, status, error_message, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
             """,
             (
+                uid,
                 normalized_query,
                 synthesis.summary,
                 findings_json,
@@ -528,13 +548,14 @@ def execute_research(
         conn.execute(
             """
             INSERT INTO research_execution_receipts (
-                execution_id, query, search_status, source_count,
+                execution_id, user_id, query, search_status, source_count,
                 synthesis_status, research_record_id, error_message, executed_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
             """,
             (
                 execution_id,
+                uid,
                 normalized_query,
                 "succeeded",
                 len(sources),
@@ -544,11 +565,12 @@ def execute_research(
             ),
         )
         record_row = conn.execute(
-            "SELECT * FROM research_records WHERE id = ?", (record_id,)
+            "SELECT * FROM research_records WHERE id = ? AND user_id = ?",
+            (record_id, uid),
         ).fetchone()
         receipt_row = conn.execute(
-            "SELECT * FROM research_execution_receipts WHERE execution_id = ?",
-            (execution_id,),
+            "SELECT * FROM research_execution_receipts WHERE execution_id = ? AND user_id = ?",
+            (execution_id, uid),
         ).fetchone()
 
     return ResearchExecuteResponse(
@@ -557,39 +579,45 @@ def execute_research(
     )
 
 
-def list_research_records() -> list[ResearchRecordResponse]:
-    """Return all saved research records ordered newest first."""
+def list_research_records(*, user_id: int) -> list[ResearchRecordResponse]:
+    """Return all saved research records owned by user_id ordered newest first."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM research_records ORDER BY id DESC"
+            "SELECT * FROM research_records WHERE user_id = ? ORDER BY id DESC",
+            (uid,),
         ).fetchall()
     return [_row_to_record(row) for row in rows]
 
 
-def get_research_record(research_id: int) -> ResearchRecordResponse | None:
-    """Return a single research record by ID, or None if not found."""
+def get_research_record(research_id: int, *, user_id: int) -> ResearchRecordResponse | None:
+    """Return a single research record owned by user_id, or None if not found."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM research_records WHERE id = ?",
-            (research_id,),
+            "SELECT * FROM research_records WHERE id = ? AND user_id = ?",
+            (research_id, uid),
         ).fetchone()
     return _row_to_record(row) if row is not None else None
 
 
-def delete_research_record(research_id: int) -> bool:
-    """Delete a research record by ID. Returns True if a row was deleted."""
+def delete_research_record(research_id: int, *, user_id: int) -> bool:
+    """Delete a research record owned by user_id. Returns True if a row was deleted."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         cursor = conn.execute(
-            "DELETE FROM research_records WHERE id = ?",
-            (research_id,),
+            "DELETE FROM research_records WHERE id = ? AND user_id = ?",
+            (research_id, uid),
         )
     return cursor.rowcount > 0
 
 
-def list_research_receipts() -> list[ResearchReceiptResponse]:
-    """Return all research execution receipts ordered newest first."""
+def list_research_receipts(*, user_id: int) -> list[ResearchReceiptResponse]:
+    """Return all research execution receipts owned by user_id ordered newest first."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM research_execution_receipts ORDER BY executed_at DESC"
+            "SELECT * FROM research_execution_receipts WHERE user_id = ? ORDER BY executed_at DESC",
+            (uid,),
         ).fetchall()
     return [_row_to_receipt(row) for row in rows]

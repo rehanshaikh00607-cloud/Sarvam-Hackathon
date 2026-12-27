@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ from backend.app.schemas import (
     SmartScheduleInterpretation,
     SmartScheduleRequest,
 )
-from backend.app.services import calendar_service, scheduling_service
+from backend.app.services import auth_service, calendar_service, scheduling_service
 
 
 PERIOD_EXPECTATIONS: dict[str, tuple[time, time]] = {
@@ -31,8 +32,20 @@ class SchedulingVerificationTests(unittest.TestCase):
         self._orig_db_path = db.DB_PATH
         db.DB_PATH = Path(self._tmpdir.name) / "test_doit_ai.db"
         db.init_db()
+        self._orig_session_secret = os.environ.get("DOIT_SESSION_SECRET")
+        os.environ["DOIT_SESSION_SECRET"] = "test-scheduling-secret-32-chars-min"
+        user, _token = auth_service.register_user(
+            email="sched-test@example.com",
+            password="SchedTestPass123!",
+            display_name="Sched Test",
+        )
+        self._user_id = int(user["id"])
 
     def tearDown(self) -> None:
+        if self._orig_session_secret is None:
+            os.environ.pop("DOIT_SESSION_SECRET", None)
+        else:
+            os.environ["DOIT_SESSION_SECRET"] = self._orig_session_secret
         db.DB_PATH = self._orig_db_path
         self._tmpdir.cleanup()
 
@@ -43,7 +56,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                 start_datetime=start_iso,
                 end_datetime=end_iso,
                 all_day=False,
-            )
+            ),
+            user_id=self._user_id,
         )
 
     def test_all_configured_periods_and_full_duration_bounds(self) -> None:
@@ -77,7 +91,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                         SmartScheduleRequest(
                             request=f"Schedule a 1 hour {period} sync tomorrow",
                             local_now=local_now,
-                        )
+                        ),
+                        user_id=self._user_id,
                     )
 
                 expected_start_utc = datetime.combine(
@@ -130,7 +145,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                         SmartScheduleRequest(
                             request="Schedule a 45 minute design review this morning",
                             local_now=local_now,
-                        )
+                        ),
+                        user_id=self._user_id,
                     )
 
                 expected_start_utc = datetime(2026, 12, 26, 8, 0, tzinfo=tz).astimezone(
@@ -174,7 +190,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                 SmartScheduleRequest(
                     request="Schedule a 30 min standup this morning",
                     local_now=local_now,
-                )
+                ),
+                user_id=self._user_id,
             )
 
         self.assertFalse(resp.needs_clarification)
@@ -209,7 +226,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                 SmartScheduleRequest(
                     request="Schedule a 1 hour meeting tomorrow afternoon",
                     local_now=local_now,
-                )
+                ),
+                user_id=self._user_id,
             )
         self.assertEqual(resp_blocked.suggested_slots, [])
 
@@ -236,7 +254,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                 SmartScheduleRequest(
                     request="Schedule a 1 hour call tomorrow night",
                     local_now=local_now,
-                )
+                ),
+                user_id=self._user_id,
             )
         self.assertEqual(resp_night_insufficient.suggested_slots, [])
 
@@ -258,7 +277,8 @@ class SchedulingVerificationTests(unittest.TestCase):
                 SmartScheduleRequest(
                     request="Schedule a 30 min call tomorrow night",
                     local_now=local_now,
-                )
+                ),
+                user_id=self._user_id,
             )
         self.assertEqual(len(resp_night_30.suggested_slots), 1)
         slot = resp_night_30.suggested_slots[0]

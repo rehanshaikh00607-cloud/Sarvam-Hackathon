@@ -86,17 +86,17 @@ def _verify_linked_resources_owned(
             raise ValueError(f"Linked task {linked_task_id} not found.")
     if linked_workflow_id is not None:
         w_row = conn.execute(
-            "SELECT id, user_id FROM agent_workflows WHERE id = ?",
-            (linked_workflow_id,),
+            "SELECT id FROM agent_workflows WHERE id = ? AND user_id = ?",
+            (linked_workflow_id, user_id),
         ).fetchone()
-        if w_row is None or (w_row["user_id"] is not None and int(w_row["user_id"]) != user_id):
+        if w_row is None:
             raise ValueError(f"Linked workflow {linked_workflow_id} not found.")
 
 
 def plan_goal(instruction: str, *, user_id: int) -> GoalBreakdownResponse:
     """Generate a stateless goal breakdown preview without persisting or executing."""
-    _require_valid_user_id(user_id)
-    relevant = memory_service.search_memories(instruction)
+    uid = _require_valid_user_id(user_id)
+    relevant = memory_service.search_memories(instruction, user_id=uid)
     mem_ctx = memory_service.format_memories_for_planner(relevant)
     return sarvam_service.generate_goal_breakdown(
         instruction, memory_context=mem_ctx or None
@@ -319,7 +319,8 @@ def execute_goal_step_via_workflow(
             instruction=instruction,
             local_now=local_now,
             auto_run=True,
-        )
+        ),
+        user_id=uid,
     )
 
     # Never claim a step is completed unless the linked workflow actually completed.

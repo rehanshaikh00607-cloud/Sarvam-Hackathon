@@ -39,25 +39,34 @@ def _parse_reference_now(local_now: str | None) -> tuple[datetime, datetime]:
     return now_utc, now_utc
 
 
-def get_settings() -> ProactiveSettingsResponse:
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
+def get_settings(*, user_id: int) -> ProactiveSettingsResponse:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM proactive_settings WHERE id = 1"
+            "SELECT * FROM proactive_settings WHERE user_id = ?",
+            (uid,),
         ).fetchone()
         if row is None:
             now = _utc_now_iso()
             conn.execute(
                 """
                 INSERT INTO proactive_settings (
-                    id, enabled, preferred_briefing_time, preferred_language,
+                    user_id, enabled, preferred_briefing_time, preferred_language,
                     suggestion_frequency, updated_at
                 )
-                VALUES (1, 1, '09:00', 'auto', 'balanced', ?)
+                VALUES (?, 1, '09:00', 'auto', 'balanced', ?)
                 """,
-                (now,),
+                (uid, now),
             )
             row = conn.execute(
-                "SELECT * FROM proactive_settings WHERE id = 1"
+                "SELECT * FROM proactive_settings WHERE user_id = ?",
+                (uid,),
             ).fetchone()
     return ProactiveSettingsResponse(
         enabled=bool(row["enabled"]),
@@ -68,8 +77,11 @@ def get_settings() -> ProactiveSettingsResponse:
     )
 
 
-def update_settings(payload: ProactiveSettingsUpdate) -> ProactiveSettingsResponse:
-    current = get_settings()
+def update_settings(
+    payload: ProactiveSettingsUpdate, *, user_id: int
+) -> ProactiveSettingsResponse:
+    uid = _require_valid_user_id(user_id)
+    current = get_settings(user_id=uid)
     now = _utc_now_iso()
     enabled = current.enabled if payload.enabled is None else payload.enabled
     briefing_time = (
@@ -87,38 +99,43 @@ def update_settings(payload: ProactiveSettingsUpdate) -> ProactiveSettingsRespon
                 preferred_language = ?,
                 suggestion_frequency = ?,
                 updated_at = ?
-            WHERE id = 1
+            WHERE user_id = ?
             """,
-            (1 if enabled else 0, briefing_time, preferred_lang, freq, now),
+            (1 if enabled else 0, briefing_time, preferred_lang, freq, now, uid),
         )
-    return get_settings()
+    return get_settings(user_id=uid)
 
 
-def _get_dismissed_ids() -> set[str]:
+def _get_dismissed_ids(*, user_id: int) -> set[str]:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
-        rows = conn.execute("SELECT insight_id FROM dismissed_insights").fetchall()
+        rows = conn.execute(
+            "SELECT insight_id FROM dismissed_insights WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
     return {row["insight_id"] for row in rows}
 
 
-def dismiss_insight(insight_id: str) -> dict[str, str]:
+def dismiss_insight(insight_id: str, *, user_id: int) -> dict[str, str]:
+    uid = _require_valid_user_id(user_id)
     cleaned = insight_id.strip()
     if not cleaned:
         raise ValueError("insight_id must not be empty.")
     now = _utc_now_iso()
     with get_connection() as conn:
         existing_dismissal = conn.execute(
-            "SELECT 1 FROM dismissed_insights WHERE insight_id = ?",
-            (cleaned,),
+            "SELECT 1 FROM dismissed_insights WHERE user_id = ? AND insight_id = ?",
+            (uid, cleaned),
         ).fetchone()
         if existing_dismissal is not None:
             conn.execute(
-                "UPDATE dismissed_insights SET dismissed_at = ? WHERE insight_id = ?",
-                (now, cleaned),
+                "UPDATE dismissed_insights SET dismissed_at = ? WHERE user_id = ? AND insight_id = ?",
+                (now, uid, cleaned),
             )
         else:
             conn.execute(
-                "INSERT INTO dismissed_insights (insight_id, dismissed_at) VALUES (?, ?)",
-                (cleaned, now),
+                "INSERT INTO dismissed_insights (user_id, insight_id, dismissed_at) VALUES (?, ?, ?)",
+                (uid, cleaned, now),
             )
     return {"status": "dismissed", "id": cleaned}
 
@@ -149,11 +166,14 @@ def _briefing_summary_text(
 def generate_daily_briefing(
     local_now: str | None = None,
     language: str | None = None,
+    *,
+    user_id: int,
 ) -> DailyBriefingResponse:
-    """Build a factual, source-referenced daily briefing from SQLite records."""
+    """Build a factual, source-referenced daily briefing for user_id."""
+    uid = _require_valid_user_id(user_id)
     local_dt, now_utc = _parse_reference_now(local_now)
     now_iso = now_utc.isoformat()
-    settings = get_settings()
+    settings = get_settings(user_id=uid)
     active_lang = (
         language
         if language and language not in ("auto", "unknown")
@@ -177,6 +197,7 @@ def generate_daily_briefing(
         start_after=day_start_utc.isoformat(),
         end_before=day_end_utc.isoformat(),
         status="scheduled",
+        user_id=uid,
     )
     todays_events = [
         BriefingItem(
@@ -189,11 +210,9 @@ def generate_daily_briefing(
     ]
 
     # 2. Reminders (upcoming & overdue)
-    from backend.app.services import auth_service
-    _owner_uid = auth_service.resolve_session_user_id({"sub": "owner"})
-    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
-    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
-    completed_rems = reminder_service.list_reminders("completed", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
+    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=uid)
+    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=uid)
+    completed_rems = reminder_service.list_reminders("completed", now_utc=now_iso, user_id=uid)
 
     upcoming_reminder_items = [
         BriefingItem(
@@ -205,7 +224,7 @@ def generate_daily_briefing(
     ]
 
     # 3. Tasks (pending, overdue deadlines, high priority, recently completed)
-    all_tasks = task_service.list_tasks(user_id=_owner_uid) if _owner_uid else []
+    all_tasks = task_service.list_tasks(user_id=uid)
     pending_tasks = [t for t in all_tasks if t.status == "pending"]
     completed_tasks = [t for t in all_tasks if t.status == "completed"]
 
@@ -283,7 +302,7 @@ def generate_daily_briefing(
 
     # 4. Active project context from Memory
     project_mems = memory_service.list_memories(
-        memory_type="project", status="active", limit=5
+        memory_type="project", status="active", limit=5, user_id=uid
     )
     project_context = [
         BriefingItem(
@@ -295,7 +314,7 @@ def generate_daily_briefing(
     ]
 
     # 5. Active goals, milestone progress, linked tasks, and blocked/overdue goal steps
-    all_goals = goal_service.list_goals(user_id=_owner_uid) if _owner_uid else []
+    all_goals = goal_service.list_goals(user_id=uid)
     active_goals_raw = [g for g in all_goals if g.status == "active"]
     active_goals: list[BriefingItem] = []
     goal_due_cutoff = now_utc + timedelta(hours=48)
@@ -356,7 +375,7 @@ def generate_daily_briefing(
                 pass
 
     # 6. Recently failed or partially completed workflows
-    recent_wfs = workflow_service.list_workflows()[:10]
+    recent_wfs = workflow_service.list_workflows(user_id=uid)[:10]
     failed_workflows = [
         BriefingItem(
             title=wf.goal,
@@ -420,21 +439,20 @@ def generate_daily_briefing(
     )
 
 
-def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
-    """Deterministically detect actionable insights without executing any side effects."""
-    settings = get_settings()
+def generate_insights(local_now: str | None = None, *, user_id: int) -> list[ProactiveInsight]:
+    """Deterministically detect actionable insights for user_id without side effects."""
+    uid = _require_valid_user_id(user_id)
+    settings = get_settings(user_id=uid)
     if not settings.enabled:
         return []
 
     _, now_utc = _parse_reference_now(local_now)
     now_iso = now_utc.isoformat()
-    dismissed = _get_dismissed_ids()
+    dismissed = _get_dismissed_ids(user_id=uid)
     insights: list[ProactiveInsight] = []
 
     # 1. Overdue & approaching reminders
-    from backend.app.services import auth_service
-    _owner_uid = auth_service.resolve_session_user_id({"sub": "owner"})
-    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
+    overdue_rems = reminder_service.list_reminders("overdue", now_utc=now_iso, user_id=uid)
     for rem in overdue_rems:
         iid = f"overdue-reminder-{rem.id}"
         if iid not in dismissed:
@@ -450,7 +468,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
                 )
             )
 
-    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=_owner_uid) if _owner_uid else []
+    upcoming_rems = reminder_service.list_reminders("upcoming", now_utc=now_iso, user_id=uid)
     soon_cutoff = now_utc + timedelta(hours=2)
     for rem in upcoming_rems:
         rem_dt = datetime.fromisoformat(rem.remind_at_utc).astimezone(timezone.utc)
@@ -470,7 +488,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
                 )
 
     # 2. Overdue tasks, approaching deadlines, and unscheduled high-priority tasks
-    pending_tasks = [t for t in (task_service.list_tasks(user_id=_owner_uid) if _owner_uid else []) if t.status == "pending"]
+    pending_tasks = [t for t in task_service.list_tasks(user_id=uid) if t.status == "pending"]
     deadline_cutoff = now_utc + timedelta(hours=24)
     for t in pending_tasks:
         if t.deadline:
@@ -528,6 +546,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
     scheduled_events = calendar_service.list_events(
         start_after=(now_utc - timedelta(hours=12)).isoformat(),
         status="scheduled",
+        user_id=uid,
     )
     seen_pairs: set[tuple[int, int]] = set()
     for ev in scheduled_events:
@@ -536,6 +555,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
             ev.end_datetime,
             all_day=ev.all_day,
             exclude_event_id=ev.id,
+            user_id=uid,
         )
         for c in conflicts:
             pair = (min(ev.id, c.id), max(ev.id, c.id))
@@ -560,7 +580,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
     local_dt, _ = _parse_reference_now(local_now)
     local_tz = local_dt.tzinfo or timezone.utc
     goal_due_cutoff = now_utc + timedelta(hours=48)
-    for g in (goal_service.list_goals(user_id=_owner_uid) if _owner_uid else []):
+    for g in goal_service.list_goals(user_id=uid):
         if g.status != "active":
             continue
         blocked_steps = [s for s in g.steps if s.status == "blocked"]
@@ -616,7 +636,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
                 pass
 
     # 5. Recently failed workflows needing attention
-    for wf in workflow_service.list_workflows()[:10]:
+    for wf in workflow_service.list_workflows(user_id=uid)[:10]:
         if wf.status in ("failed", "partially_completed"):
             iid = f"failed-workflow-{wf.id}"
             if iid not in dismissed:
@@ -634,7 +654,7 @@ def generate_insights(local_now: str | None = None) -> list[ProactiveInsight]:
 
     # 6. Active projects with pending tasks
     project_mems = memory_service.list_memories(
-        memory_type="project", status="active", limit=5
+        memory_type="project", status="active", limit=5, user_id=uid
     )
     for mem in project_mems:
         if pending_tasks:

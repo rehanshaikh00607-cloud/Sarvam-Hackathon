@@ -40,14 +40,22 @@ def _effective_interval(
     return start_dt, end_dt
 
 
+def _require_valid_user_id(user_id: int) -> int:
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
+    return user_id
+
+
 def find_conflicts(
     start_datetime: str,
     end_datetime: str,
     *,
+    user_id: int,
     all_day: bool = False,
     exclude_event_id: int | None = None,
 ) -> list[CalendarEventResponse]:
-    """Return all scheduled events that overlap the proposed interval."""
+    """Return all scheduled events owned by user_id that overlap the proposed interval."""
+    uid = _require_valid_user_id(user_id)
     target_start, target_end = _effective_interval(
         start_datetime, end_datetime, all_day
     )
@@ -56,18 +64,19 @@ def find_conflicts(
             rows = conn.execute(
                 """
                 SELECT * FROM calendar_events
-                WHERE status = 'scheduled' AND id != ?
+                WHERE user_id = ? AND status = 'scheduled' AND id != ?
                 ORDER BY start_datetime ASC, id ASC
                 """,
-                (exclude_event_id,),
+                (uid, exclude_event_id),
             ).fetchall()
         else:
             rows = conn.execute(
                 """
                 SELECT * FROM calendar_events
-                WHERE status = 'scheduled'
+                WHERE user_id = ? AND status = 'scheduled'
                 ORDER BY start_datetime ASC, id ASC
-                """
+                """,
+                (uid,),
             ).fetchall()
 
     conflicts: list[CalendarEventResponse] = []
@@ -84,8 +93,11 @@ def find_available_slots(
     range_start: str,
     range_end: str,
     duration_minutes: int = 30,
+    *,
+    user_id: int,
 ) -> CalendarAvailabilityResponse:
-    """Compute actual available intervals within [range_start, range_end)."""
+    """Compute actual available intervals within [range_start, range_end) for user_id."""
+    uid = _require_valid_user_id(user_id)
     window_start = datetime.fromisoformat(range_start).astimezone(timezone.utc)
     window_end = datetime.fromisoformat(range_end).astimezone(timezone.utc)
     min_delta = timedelta(minutes=duration_minutes)
@@ -95,9 +107,10 @@ def find_available_slots(
             """
             SELECT start_datetime, end_datetime, all_day
             FROM calendar_events
-            WHERE status = 'scheduled'
+            WHERE user_id = ? AND status = 'scheduled'
             ORDER BY start_datetime ASC, id ASC
-            """
+            """,
+            (uid,),
         ).fetchall()
 
     busy_intervals: list[tuple[datetime, datetime]] = []
@@ -188,6 +201,7 @@ def _row_to_receipt(row: sqlite3.Row) -> CalendarReceiptResponse:
 def _insert_receipt(
     conn: sqlite3.Connection,
     *,
+    user_id: int,
     operation: CalendarOperation,
     summary: str,
     execution_status: CalendarReceiptStatus,
@@ -195,17 +209,18 @@ def _insert_receipt(
     error_message: str | None,
     executed_at: str,
 ) -> None:
-    """Insert a calendar execution receipt inside an active connection."""
+    """Insert a calendar execution receipt owned by user_id inside an active connection."""
     conn.execute(
         """
         INSERT INTO calendar_execution_receipts (
-            execution_id, operation, summary, execution_status,
+            execution_id, user_id, operation, summary, execution_status,
             event_id, error_message, executed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(uuid.uuid4()),
+            user_id,
             operation,
             summary,
             execution_status,
@@ -218,6 +233,7 @@ def _insert_receipt(
 
 def _record_failed_receipt(
     *,
+    user_id: int,
     operation: CalendarOperation,
     summary: str,
     event_id: int | None,
@@ -227,6 +243,7 @@ def _record_failed_receipt(
     with get_connection() as conn:
         _insert_receipt(
             conn,
+            user_id=user_id,
             operation=operation,
             summary=summary,
             execution_status="failed",
@@ -236,16 +253,19 @@ def _record_failed_receipt(
         )
 
 
-def create_event(payload: CalendarEventCreate) -> CalendarEventResponse:
-    """Insert a calendar event and record its execution receipt atomically."""
+def create_event(payload: CalendarEventCreate, *, user_id: int) -> CalendarEventResponse:
+    """Insert a calendar event owned by user_id and record its execution receipt atomically."""
+    uid = _require_valid_user_id(user_id)
     if not payload.allow_conflict:
         conflicts = find_conflicts(
             payload.start_datetime,
             payload.end_datetime,
+            user_id=uid,
             all_day=payload.all_day,
         )
         if conflicts:
             _record_failed_receipt(
+                user_id=uid,
                 operation="create",
                 summary=f"Create event: {payload.title}",
                 event_id=None,
@@ -259,12 +279,13 @@ def create_event(payload: CalendarEventCreate) -> CalendarEventResponse:
             cursor = conn.execute(
                 """
                 INSERT INTO calendar_events (
-                    title, description, start_datetime, end_datetime,
+                    user_id, title, description, start_datetime, end_datetime,
                     all_day, location, status, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    uid,
                     payload.title,
                     payload.description,
                     payload.start_datetime,
@@ -279,6 +300,7 @@ def create_event(payload: CalendarEventCreate) -> CalendarEventResponse:
             event_id = cursor.lastrowid
             _insert_receipt(
                 conn,
+                user_id=uid,
                 operation="create",
                 summary=f"Created event: {payload.title}",
                 execution_status="succeeded",
@@ -287,12 +309,13 @@ def create_event(payload: CalendarEventCreate) -> CalendarEventResponse:
                 executed_at=now,
             )
             row = conn.execute(
-                "SELECT * FROM calendar_events WHERE id = ?",
-                (event_id,),
+                "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+                (event_id, uid),
             ).fetchone()
         return _row_to_event(row)
     except Exception:
         _record_failed_receipt(
+            user_id=uid,
             operation="create",
             summary=f"Create event: {payload.title}",
             event_id=None,
@@ -303,13 +326,15 @@ def create_event(payload: CalendarEventCreate) -> CalendarEventResponse:
 
 def list_events(
     *,
+    user_id: int,
     start_after: str | None = None,
     end_before: str | None = None,
     status: CalendarEventStatus | None = None,
 ) -> list[CalendarEventResponse]:
-    """List calendar events with optional timezone-aware date-range and status filters."""
-    clauses: list[str] = []
-    params: list[object] = []
+    """List calendar events owned by user_id with optional date-range and status filters."""
+    uid = _require_valid_user_id(user_id)
+    clauses: list[str] = ["user_id = ?"]
+    params: list[object] = [uid]
 
     if start_after is not None:
         normalized_start = parse_tz_aware_iso(start_after, "start_after").isoformat()
@@ -325,7 +350,7 @@ def list_events(
         clauses.append("status = ?")
         params.append(status)
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where_sql = f"WHERE {' AND '.join(clauses)}"
     with get_connection() as conn:
         rows = conn.execute(
             f"SELECT * FROM calendar_events {where_sql} ORDER BY start_datetime ASC, id ASC",
@@ -334,20 +359,22 @@ def list_events(
     return [_row_to_event(row) for row in rows]
 
 
-def get_event(event_id: int) -> CalendarEventResponse | None:
-    """Return a single calendar event by ID, or None if not found."""
+def get_event(event_id: int, *, user_id: int) -> CalendarEventResponse | None:
+    """Return a single calendar event owned by user_id, or None if not found."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
     return _row_to_event(row) if row is not None else None
 
 
 def update_event(
-    event_id: int, payload: CalendarEventUpdate
+    event_id: int, payload: CalendarEventUpdate, *, user_id: int
 ) -> CalendarEventResponse | None:
-    """Update only explicitly provided fields on an existing event."""
+    """Update only explicitly provided fields on an existing event owned by user_id."""
+    uid = _require_valid_user_id(user_id)
     fields_to_update: dict[str, object] = {}
     for field_name in (
         "title",
@@ -368,8 +395,8 @@ def update_event(
 
     with get_connection() as conn:
         existing = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
         if existing is None:
             return None
@@ -396,12 +423,14 @@ def update_event(
             conflicts = find_conflicts(
                 merged_start,
                 merged_end,
+                user_id=uid,
                 all_day=merged_all_day,
                 exclude_event_id=event_id,
             )
             if conflicts:
                 _insert_receipt(
                     conn,
+                    user_id=uid,
                     operation="update",
                     summary=f"Update event: {existing['title']}",
                     execution_status="failed",
@@ -418,17 +447,18 @@ def update_event(
         now = _utc_now_iso()
         fields_to_update["updated_at"] = now
         assignments = ", ".join(f"{column} = ?" for column in fields_to_update)
-        values = [*fields_to_update.values(), event_id]
+        values = [*fields_to_update.values(), event_id, uid]
         conn.execute(
-            f"UPDATE calendar_events SET {assignments} WHERE id = ?",
+            f"UPDATE calendar_events SET {assignments} WHERE id = ? AND user_id = ?",
             values,
         )
         updated = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
         _insert_receipt(
             conn,
+            user_id=uid,
             operation="update",
             summary=f"Updated event: {updated['title']}",
             execution_status="succeeded",
@@ -439,27 +469,29 @@ def update_event(
     return _row_to_event(updated)
 
 
-def cancel_event(event_id: int) -> CalendarEventResponse | None:
-    """Mark an existing event as cancelled without deleting its record."""
+def cancel_event(event_id: int, *, user_id: int) -> CalendarEventResponse | None:
+    """Mark an existing event owned by user_id as cancelled without deleting its record."""
+    uid = _require_valid_user_id(user_id)
     now = _utc_now_iso()
     with get_connection() as conn:
         existing = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
         if existing is None:
             return None
 
         conn.execute(
-            "UPDATE calendar_events SET status = ?, updated_at = ? WHERE id = ?",
-            ("cancelled", now, event_id),
+            "UPDATE calendar_events SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            ("cancelled", now, event_id, uid),
         )
         updated = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
         _insert_receipt(
             conn,
+            user_id=uid,
             operation="cancel",
             summary=f"Cancelled event: {updated['title']}",
             execution_status="succeeded",
@@ -470,23 +502,25 @@ def cancel_event(event_id: int) -> CalendarEventResponse | None:
     return _row_to_event(updated)
 
 
-def delete_event(event_id: int) -> bool:
-    """Delete an event by ID while retaining its execution receipt."""
+def delete_event(event_id: int, *, user_id: int) -> bool:
+    """Delete an event owned by user_id while retaining its execution receipt."""
+    uid = _require_valid_user_id(user_id)
     now = _utc_now_iso()
     with get_connection() as conn:
         existing = conn.execute(
-            "SELECT * FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "SELECT * FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         ).fetchone()
         if existing is None:
             return False
 
         conn.execute(
-            "DELETE FROM calendar_events WHERE id = ?",
-            (event_id,),
+            "DELETE FROM calendar_events WHERE id = ? AND user_id = ?",
+            (event_id, uid),
         )
         _insert_receipt(
             conn,
+            user_id=uid,
             operation="delete",
             summary=f"Deleted event: {existing['title']}",
             execution_status="succeeded",
@@ -497,10 +531,12 @@ def delete_event(event_id: int) -> bool:
     return True
 
 
-def list_receipts() -> list[CalendarReceiptResponse]:
-    """Return all calendar execution receipts ordered newest first."""
+def list_receipts(*, user_id: int) -> list[CalendarReceiptResponse]:
+    """Return all calendar execution receipts owned by user_id ordered newest first."""
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM calendar_execution_receipts ORDER BY executed_at DESC"
+            "SELECT * FROM calendar_execution_receipts WHERE user_id = ? ORDER BY executed_at DESC",
+            (uid,),
         ).fetchall()
     return [_row_to_receipt(row) for row in rows]

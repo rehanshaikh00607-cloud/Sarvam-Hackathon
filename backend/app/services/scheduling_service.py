@@ -48,8 +48,12 @@ def _apply_period_boundaries(
     return clamped_start, clamped_end
 
 
-def suggest_schedule(payload: SmartScheduleRequest) -> SmartScheduleResponse:
-    """Interpret a natural-language request and compute deterministic free slots."""
+def suggest_schedule(
+    payload: SmartScheduleRequest, *, user_id: int
+) -> SmartScheduleResponse:
+    """Interpret a natural-language request and compute deterministic free slots for user_id."""
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        raise ValueError("Valid positive user_id is required.")
     interpretation = interpret_scheduling_request(
         payload.request, payload.local_now
     )
@@ -122,6 +126,7 @@ def suggest_schedule(payload: SmartScheduleRequest) -> SmartScheduleResponse:
         range_start_utc.isoformat(),
         range_end_utc.isoformat(),
         duration_minutes=interpretation.duration_minutes,
+        user_id=user_id,
     )
 
     suggestions: list[SuggestedSlot] = []

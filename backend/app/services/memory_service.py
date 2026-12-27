@@ -65,8 +65,15 @@ def _row_to_memory(row: sqlite3.Row) -> MemoryResponse:
     )
 
 
-def create_memory(payload: MemoryCreate) -> MemoryResponse:
+def _require_valid_user_id(user_id: int) -> int:
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        raise ValueError("A valid authenticated user_id is required.")
+    return user_id
+
+
+def create_memory(payload: MemoryCreate, *, user_id: int) -> MemoryResponse:
     """Persist a user-approved memory, rejecting secrets and deduplicating active keys."""
+    uid = _require_valid_user_id(user_id)
     if contains_sensitive_secret(payload.content):
         raise ValueError(
             "Sensitive credentials, passwords, or API keys cannot be stored in memory."
@@ -79,9 +86,9 @@ def create_memory(payload: MemoryCreate) -> MemoryResponse:
         existing = conn.execute(
             """
             SELECT * FROM agent_memories
-            WHERE memory_type = ? AND normalized_key = ? AND status = 'active'
+            WHERE user_id = ? AND memory_type = ? AND normalized_key = ? AND status = 'active'
             """,
-            (payload.memory_type, norm_key),
+            (uid, payload.memory_type, norm_key),
         ).fetchone()
         if existing is not None:
             conn.execute(
@@ -89,7 +96,7 @@ def create_memory(payload: MemoryCreate) -> MemoryResponse:
                 UPDATE agent_memories
                 SET content = ?, language = ?, source = ?, confidence = ?,
                     updated_at = ?, expires_at = ?
-                WHERE id = ?
+                WHERE id = ? AND user_id = ?
                 """,
                 (
                     payload.content,
@@ -99,22 +106,25 @@ def create_memory(payload: MemoryCreate) -> MemoryResponse:
                     now,
                     payload.expires_at,
                     existing["id"],
+                    uid,
                 ),
             )
             row = conn.execute(
-                "SELECT * FROM agent_memories WHERE id = ?", (existing["id"],)
+                "SELECT * FROM agent_memories WHERE id = ? AND user_id = ?",
+                (existing["id"], uid),
             ).fetchone()
             return _row_to_memory(row)
 
         cursor = conn.execute(
             """
             INSERT INTO agent_memories (
-                memory_type, content, normalized_key, language, source,
+                user_id, memory_type, content, normalized_key, language, source,
                 confidence, created_at, updated_at, last_used_at, status, expires_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?)
             """,
             (
+                uid,
                 payload.memory_type,
                 payload.content,
                 norm_key,
@@ -128,7 +138,8 @@ def create_memory(payload: MemoryCreate) -> MemoryResponse:
         )
         mem_id = cursor.lastrowid
         row = conn.execute(
-            "SELECT * FROM agent_memories WHERE id = ?", (mem_id,)
+            "SELECT * FROM agent_memories WHERE id = ? AND user_id = ?",
+            (mem_id, uid),
         ).fetchone()
     return _row_to_memory(row)
 
@@ -137,10 +148,13 @@ def list_memories(
     memory_type: MemoryType | None = None,
     status: str = "active",
     limit: int = 50,
+    *,
+    user_id: int,
 ) -> list[MemoryResponse]:
     """List persisted memories with optional type and status filters."""
-    clauses: list[str] = []
-    params: list[object] = []
+    uid = _require_valid_user_id(user_id)
+    clauses: list[str] = ["user_id = ?"]
+    params: list[object] = [uid]
 
     if status in ("active", "archived"):
         clauses.append("status = ?")
@@ -149,7 +163,7 @@ def list_memories(
         clauses.append("memory_type = ?")
         params.append(memory_type)
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where_sql = f"WHERE {' AND '.join(clauses)}"
     params.append(max(1, min(limit, 200)))
 
     with get_connection() as conn:
@@ -160,16 +174,21 @@ def list_memories(
     return [_row_to_memory(r) for r in rows]
 
 
-def get_memory(memory_id: int) -> MemoryResponse | None:
+def get_memory(memory_id: int, *, user_id: int) -> MemoryResponse | None:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM agent_memories WHERE id = ?", (memory_id,)
+            "SELECT * FROM agent_memories WHERE id = ? AND user_id = ?",
+            (memory_id, uid),
         ).fetchone()
     return _row_to_memory(row) if row else None
 
 
-def update_memory(memory_id: int, payload: MemoryUpdate) -> MemoryResponse | None:
-    existing = get_memory(memory_id)
+def update_memory(
+    memory_id: int, payload: MemoryUpdate, *, user_id: int
+) -> MemoryResponse | None:
+    uid = _require_valid_user_id(user_id)
+    existing = get_memory(memory_id, user_id=uid)
     if existing is None:
         return None
 
@@ -195,23 +214,26 @@ def update_memory(memory_id: int, payload: MemoryUpdate) -> MemoryResponse | Non
 
     updates["updated_at"] = _utc_now_iso()
     assignments = ", ".join(f"{col} = ?" for col in updates)
-    values = list(updates.values()) + [memory_id]
+    values = list(updates.values()) + [memory_id, uid]
 
     with get_connection() as conn:
         conn.execute(
-            f"UPDATE agent_memories SET {assignments} WHERE id = ?",
+            f"UPDATE agent_memories SET {assignments} WHERE id = ? AND user_id = ?",
             values,
         )
         row = conn.execute(
-            "SELECT * FROM agent_memories WHERE id = ?", (memory_id,)
+            "SELECT * FROM agent_memories WHERE id = ? AND user_id = ?",
+            (memory_id, uid),
         ).fetchone()
     return _row_to_memory(row)
 
 
-def delete_memory(memory_id: int) -> bool:
+def delete_memory(memory_id: int, *, user_id: int) -> bool:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         cursor = conn.execute(
-            "DELETE FROM agent_memories WHERE id = ?", (memory_id,)
+            "DELETE FROM agent_memories WHERE id = ? AND user_id = ?",
+            (memory_id, uid),
         )
     return cursor.rowcount > 0
 
@@ -224,8 +246,11 @@ def _tokenize(text: str) -> set[str]:
     }
 
 
-def search_memories(query: str, limit: int = MAX_RETRIEVED_MEMORIES) -> list[MemoryResponse]:
+def search_memories(
+    query: str, limit: int = MAX_RETRIEVED_MEMORIES, *, user_id: int
+) -> list[MemoryResponse]:
     """Retrieve up to `limit` active, non-expired memories ranked by relevance."""
+    uid = _require_valid_user_id(user_id)
     bounded_limit = max(1, min(limit, MAX_RETRIEVED_MEMORIES))
     now_iso = _utc_now_iso()
     query_tokens = _tokenize(query)
@@ -234,12 +259,13 @@ def search_memories(query: str, limit: int = MAX_RETRIEVED_MEMORIES) -> list[Mem
         rows = conn.execute(
             """
             SELECT * FROM agent_memories
-            WHERE status = 'active'
+            WHERE user_id = ?
+              AND status = 'active'
               AND (expires_at IS NULL OR expires_at > ?)
             ORDER BY updated_at DESC, id DESC
             LIMIT 200
             """,
-            (now_iso,),
+            (uid, now_iso),
         ).fetchall()
 
         scored: list[tuple[float, sqlite3.Row]] = []
@@ -259,12 +285,12 @@ def search_memories(query: str, limit: int = MAX_RETRIEVED_MEMORIES) -> list[Mem
             ids = [r["id"] for r in selected_rows]
             placeholders = ",".join("?" for _ in ids)
             conn.execute(
-                f"UPDATE agent_memories SET last_used_at = ? WHERE id IN ({placeholders})",
-                [now_iso, *ids],
+                f"UPDATE agent_memories SET last_used_at = ? WHERE user_id = ? AND id IN ({placeholders})",
+                [now_iso, uid, *ids],
             )
             refreshed = conn.execute(
-                f"SELECT * FROM agent_memories WHERE id IN ({placeholders})",
-                ids,
+                f"SELECT * FROM agent_memories WHERE user_id = ? AND id IN ({placeholders})",
+                [uid, *ids],
             ).fetchall()
             by_id = {r["id"]: _row_to_memory(r) for r in refreshed}
             return [by_id[i] for i in ids if i in by_id]
@@ -339,31 +365,34 @@ def _infer_memory_type(content: str) -> MemoryType:
     return "fact"
 
 
-def _is_dismissed(norm_key: str) -> bool:
+def _is_dismissed(norm_key: str, *, user_id: int) -> bool:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT 1 FROM agent_memory_dismissals WHERE normalized_key = ?",
-            (norm_key,),
+            "SELECT 1 FROM agent_memory_dismissals WHERE user_id = ? AND normalized_key = ?",
+            (uid, norm_key),
         ).fetchone()
     return row is not None
 
 
-def _is_already_saved(memory_type: MemoryType, norm_key: str) -> bool:
+def _is_already_saved(memory_type: MemoryType, norm_key: str, *, user_id: int) -> bool:
+    uid = _require_valid_user_id(user_id)
     with get_connection() as conn:
         row = conn.execute(
             """
             SELECT 1 FROM agent_memories
-            WHERE memory_type = ? AND normalized_key = ? AND status = 'active'
+            WHERE user_id = ? AND memory_type = ? AND normalized_key = ? AND status = 'active'
             """,
-            (memory_type, norm_key),
+            (uid, memory_type, norm_key),
         ).fetchone()
     return row is not None
 
 
 def process_conversational_memory(
-    instruction: str, language: str | None = None
+    instruction: str, language: str | None = None, *, user_id: int
 ) -> MemoryCaptureResult:
     """Detect explicit, edit, delete, or inferred memory intents in a user instruction."""
+    uid = _require_valid_user_id(user_id)
     cleaned = " ".join(instruction.split())
     lang = _detect_language_tag(cleaned, language)
 
@@ -389,7 +418,8 @@ def process_conversational_memory(
                     content=content,
                     language=lang,
                     source="user_explicit",
-                )
+                ),
+                user_id=uid,
             )
             return MemoryCaptureResult(
                 action="saved",
@@ -402,7 +432,7 @@ def process_conversational_memory(
         match = pattern.match(cleaned)
         if match:
             target = match.group(1).strip().rstrip(".")
-            hits = search_memories(target, limit=5)
+            hits = search_memories(target, limit=5, user_id=uid)
             if not hits:
                 return MemoryCaptureResult(
                     action="clarify",
@@ -415,7 +445,7 @@ def process_conversational_memory(
                     message=f"Multiple memories match '{target}' ({options}). Please clarify which one to forget.",
                 )
             chosen = hits[0]
-            delete_memory(chosen.id)
+            delete_memory(chosen.id, user_id=uid)
             return MemoryCaptureResult(
                 action="deleted",
                 message=f"Forgot memory #{chosen.id}: {chosen.content}",
@@ -434,7 +464,7 @@ def process_conversational_memory(
                         action="rejected",
                         message="I cannot store passwords, API keys, or sensitive credentials in memory.",
                     )
-                hits = search_memories(target_query, limit=5)
+                hits = search_memories(target_query, limit=5, user_id=uid)
                 if not hits:
                     return MemoryCaptureResult(
                         action="clarify",
@@ -449,7 +479,9 @@ def process_conversational_memory(
                 chosen = hits[0]
                 updated_content = f"{target_query}: {new_value}"
                 updated = update_memory(
-                    chosen.id, MemoryUpdate(content=updated_content, language=lang)
+                    chosen.id,
+                    MemoryUpdate(content=updated_content, language=lang),
+                    user_id=uid,
                 )
                 return MemoryCaptureResult(
                     action="updated",
@@ -466,7 +498,7 @@ def process_conversational_memory(
         for pattern, inferred_type in _INFERRED_PATTERNS:
             if pattern.match(cleaned):
                 norm_key = _derive_normalized_key(cleaned)
-                if _is_already_saved(inferred_type, norm_key) or _is_dismissed(norm_key):
+                if _is_already_saved(inferred_type, norm_key, user_id=uid) or _is_dismissed(norm_key, user_id=uid):
                     return MemoryCaptureResult(action="none", message="")
                 candidate = MemoryCreate(
                     memory_type=inferred_type,
@@ -486,9 +518,10 @@ def process_conversational_memory(
 
 
 def confirm_memory_suggestion(
-    payload: MemoryCaptureConfirmRequest,
+    payload: MemoryCaptureConfirmRequest, *, user_id: int
 ) -> MemoryCaptureResult:
     """Save an inferred memory only after explicit user confirmation, or record dismissal."""
+    uid = _require_valid_user_id(user_id)
     if not payload.accepted:
         key = payload.suggestion_key or (
             _derive_normalized_key(payload.memory.content) if payload.memory else None
@@ -497,18 +530,18 @@ def confirm_memory_suggestion(
             now = _utc_now_iso()
             with get_connection() as conn:
                 existing_dismissal = conn.execute(
-                    "SELECT 1 FROM agent_memory_dismissals WHERE normalized_key = ?",
-                    (key,),
+                    "SELECT 1 FROM agent_memory_dismissals WHERE user_id = ? AND normalized_key = ?",
+                    (uid, key),
                 ).fetchone()
                 if existing_dismissal is not None:
                     conn.execute(
-                        "UPDATE agent_memory_dismissals SET dismissed_at = ? WHERE normalized_key = ?",
-                        (now, key),
+                        "UPDATE agent_memory_dismissals SET dismissed_at = ? WHERE user_id = ? AND normalized_key = ?",
+                        (now, uid, key),
                     )
                 else:
                     conn.execute(
-                        "INSERT INTO agent_memory_dismissals (normalized_key, dismissed_at) VALUES (?, ?)",
-                        (key, now),
+                        "INSERT INTO agent_memory_dismissals (user_id, normalized_key, dismissed_at) VALUES (?, ?, ?)",
+                        (uid, key, now),
                     )
         return MemoryCaptureResult(
             action="none",
@@ -522,7 +555,7 @@ def confirm_memory_suggestion(
             action="rejected",
             message="I cannot store passwords, API keys, or sensitive credentials in memory.",
         )
-    saved = create_memory(payload.memory)
+    saved = create_memory(payload.memory, user_id=uid)
     return MemoryCaptureResult(
         action="saved",
         message=f"Saved to memory: {saved.content}",

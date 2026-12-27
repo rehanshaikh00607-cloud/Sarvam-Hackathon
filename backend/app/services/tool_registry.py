@@ -176,10 +176,11 @@ def _build_research_context(context: dict[str, Any]) -> str:
 
 
 def _handle_web_research(
-    payload: WebResearchToolInput, _context: dict[str, Any]
+    payload: WebResearchToolInput, context: dict[str, Any]
 ) -> dict[str, Any]:
+    uid = _require_context_user_id(context)
     res = research_service.execute_research(
-        payload.query, max_results=payload.max_results
+        payload.query, max_results=payload.max_results, user_id=uid
     )
     return {
         "research_id": res.record.id,
@@ -193,15 +194,13 @@ def _handle_web_research(
     }
 
 
-def _resolve_transitional_user_id(context: dict[str, Any]) -> int:
-    uid = context.get("user_id")
-    if isinstance(uid, int) and uid > 0:
-        return uid
-    from backend.app.services import auth_service
-    resolved = auth_service.resolve_session_user_id({"sub": "owner"})
-    if resolved is None:
-        raise ToolExecutionError("Authenticated user context is required.")
-    return resolved
+def _require_context_user_id(context: dict[str, Any]) -> int:
+    uid = context.get("user_id") if isinstance(context, dict) else None
+    if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+        raise ToolExecutionError(
+            "Authenticated user_id is required in tool execution context."
+        )
+    return uid
 
 
 def _handle_create_task(
@@ -214,7 +213,7 @@ def _handle_create_task(
             deadline=payload.deadline,
             priority=payload.priority,
         ),
-        user_id=_resolve_transitional_user_id(context),
+        user_id=_require_context_user_id(context),
     )
     return {
         "task_id": task.id,
@@ -228,13 +227,15 @@ def _handle_create_task(
 def _handle_create_document(
     payload: CreateDocumentToolInput, context: dict[str, Any]
 ) -> dict[str, Any]:
+    uid = _require_context_user_id(context)
     if payload.title and payload.content:
         doc = document_service.create_document(
             DocumentCreate(
                 title=payload.title,
                 content=payload.content,
                 document_type=payload.document_type,
-            )
+            ),
+            user_id=uid,
         )
         return {
             "document_id": doc.id,
@@ -255,13 +256,15 @@ def _handle_create_document(
         generated_title=draft.title,
         document_type=draft.document_type,
         save_status="pending",
+        user_id=uid,
     )
     doc = document_service.create_document(
         DocumentCreate(
             title=draft.title,
             content=draft.content,
             document_type=draft.document_type,
-        )
+        ),
+        user_id=uid,
     )
     document_receipt_service.update_receipt_save_result(
         receipt.execution_id,
@@ -270,6 +273,7 @@ def _handle_create_document(
         generated_title=doc.title,
         document_type=doc.document_type,
         error_message=None,
+        user_id=uid,
     )
     return {
         "document_id": doc.id,
@@ -282,6 +286,7 @@ def _handle_create_document(
 def _handle_draft_email(
     payload: DraftEmailToolInput, context: dict[str, Any]
 ) -> dict[str, Any]:
+    uid = _require_context_user_id(context)
     if payload.subject and payload.body:
         draft = email_service.create_email_draft(
             EmailDraftCreate(
@@ -289,7 +294,8 @@ def _handle_draft_email(
                 cc=payload.cc,
                 subject=payload.subject,
                 body=payload.body,
-            )
+            ),
+            user_id=uid,
         )
         return {
             "email_id": draft.id,
@@ -318,6 +324,7 @@ def _handle_draft_email(
         generation_status="succeeded",
         generated_subject=gen.subject,
         save_status="pending",
+        user_id=uid,
     )
     saved = email_service.create_email_draft_with_receipt(
         EmailDraftCreate(
@@ -328,6 +335,7 @@ def _handle_draft_email(
             execution_id=receipt.execution_id,
         ),
         receipt.execution_id,
+        user_id=uid,
     )
     return {
         "email_id": saved.id,
@@ -339,14 +347,16 @@ def _handle_draft_email(
 
 
 def _handle_manage_calendar(
-    payload: ManageCalendarToolInput, _context: dict[str, Any]
+    payload: ManageCalendarToolInput, context: dict[str, Any]
 ) -> dict[str, Any]:
+    uid = _require_context_user_id(context)
     if payload.action == "find_slots":
         res = scheduling_service.suggest_schedule(
             SmartScheduleRequest(
                 request=payload.request or "",
                 local_now=payload.local_now or "",
-            )
+            ),
+            user_id=uid,
         )
         return {
             "action": "find_slots",
@@ -365,7 +375,8 @@ def _handle_manage_calendar(
                 all_day=payload.all_day,
                 location=payload.location,
                 allow_conflict=payload.allow_conflict,
-            )
+            ),
+            user_id=uid,
         )
         return {
             "action": "create_event",
@@ -376,7 +387,7 @@ def _handle_manage_calendar(
             "status": event.status,
         }
 
-    cancelled = calendar_service.cancel_event(payload.event_id or 0)
+    cancelled = calendar_service.cancel_event(payload.event_id or 0, user_id=uid)
     if cancelled is None:
         raise ToolExecutionError(f"Calendar event {payload.event_id} not found.")
     return {
@@ -418,7 +429,7 @@ def _handle_create_reminder(
             source="workflow",
             idempotency_key=context.get("idempotency_key"),
         ),
-        user_id=_resolve_transitional_user_id(context),
+        user_id=_require_context_user_id(context),
     )
     return {
         "reminder_id": reminder.id,
@@ -486,7 +497,8 @@ def validate_tool_input(tool_name: str, raw_input: dict[str, Any]) -> BaseModel:
 def execute_registered_tool(
     tool_name: str, raw_input: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
-    """Validate inputs and execute a registered tool safely."""
+    """Validate inputs, require authenticated user_id context, and execute a registered tool."""
+    _require_context_user_id(context)
     tool = TOOL_REGISTRY.get(tool_name)
     if tool is None:
         raise ToolNotRegisteredError(f"Tool '{tool_name}' is not registered.")

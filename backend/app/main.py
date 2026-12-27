@@ -659,6 +659,7 @@ def delete_task(
 )
 def generate_document(
     payload: DocumentGenerateRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> DocumentGenerateWithReceiptResponse:
     """Generate a note or document draft using Sarvam 105B with a pending receipt."""
     try:
@@ -669,6 +670,7 @@ def generate_document(
             generation_status="failed",
             save_status="not_attempted",
             error_message=str(exc),
+            user_id=user_id,
         )
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
@@ -677,6 +679,7 @@ def generate_document(
             generation_status="failed",
             save_status="not_attempted",
             error_message=str(exc),
+            user_id=user_id,
         )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -686,6 +689,7 @@ def generate_document(
         generated_title=draft.title,
         document_type=draft.document_type,
         save_status="pending",
+        user_id=user_id,
     )
     return DocumentGenerateWithReceiptResponse(
         title=draft.title,
@@ -702,9 +706,12 @@ def generate_document(
 )
 def execute_document_save(
     payload: DocumentExecuteRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> DocumentExecuteResponse:
     """Persist an approved AI-generated document and update its execution receipt."""
-    existing = document_receipt_service.get_receipt(payload.execution_id)
+    existing = document_receipt_service.get_receipt(
+        payload.execution_id, user_id=user_id
+    )
     if existing is None:
         raise HTTPException(
             status_code=404,
@@ -727,7 +734,8 @@ def execute_document_save(
                 title=payload.title,
                 content=payload.content,
                 document_type=payload.document_type,
-            )
+            ),
+            user_id=user_id,
         )
     except Exception as exc:
         document_receipt_service.update_receipt_save_result(
@@ -737,6 +745,7 @@ def execute_document_save(
             generated_title=payload.title,
             document_type=payload.document_type,
             error_message="Failed to save document to database.",
+            user_id=user_id,
         )
         raise HTTPException(
             status_code=500,
@@ -750,15 +759,18 @@ def execute_document_save(
         generated_title=saved_doc.title,
         document_type=saved_doc.document_type,
         error_message=None,
+        user_id=user_id,
     )
     assert updated_receipt is not None
     return DocumentExecuteResponse(document=saved_doc, receipt=updated_receipt)
 
 
 @app.get("/api/documents/receipts", response_model=list[DocumentReceiptResponse])
-def list_document_receipts() -> list[DocumentReceiptResponse]:
+def list_document_receipts(
+    user_id: int = Depends(get_required_user_id),
+) -> list[DocumentReceiptResponse]:
     """List persisted document execution receipts."""
-    return document_receipt_service.list_receipts()
+    return document_receipt_service.list_receipts(user_id=user_id)
 
 
 @app.post(
@@ -766,21 +778,29 @@ def list_document_receipts() -> list[DocumentReceiptResponse]:
     response_model=DocumentResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_document(payload: DocumentCreate) -> DocumentResponse:
+def create_document(
+    payload: DocumentCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> DocumentResponse:
     """Create a persistent note or document."""
-    return document_service.create_document(payload)
+    return document_service.create_document(payload, user_id=user_id)
 
 
 @app.get("/api/documents", response_model=list[DocumentResponse])
-def list_documents() -> list[DocumentResponse]:
+def list_documents(
+    user_id: int = Depends(get_required_user_id),
+) -> list[DocumentResponse]:
     """List all notes and documents."""
-    return document_service.list_documents()
+    return document_service.list_documents(user_id=user_id)
 
 
 @app.get("/api/documents/{document_id}", response_model=DocumentResponse)
-def get_document(document_id: int = Path(..., gt=0)) -> DocumentResponse:
+def get_document(
+    document_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> DocumentResponse:
     """Retrieve a single note or document by ID."""
-    doc = document_service.get_document(document_id)
+    doc = document_service.get_document(document_id, user_id=user_id)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"Document {document_id} not found.")
     return doc
@@ -790,10 +810,11 @@ def get_document(document_id: int = Path(..., gt=0)) -> DocumentResponse:
 def update_document(
     payload: DocumentUpdate,
     document_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> DocumentResponse:
     """Update title, content, or document_type on an existing document."""
     try:
-        doc = document_service.update_document(document_id, payload)
+        doc = document_service.update_document(document_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if doc is None:
@@ -802,9 +823,12 @@ def update_document(
 
 
 @app.delete("/api/documents/{document_id}")
-def delete_document(document_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_document(
+    document_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a note or document by ID."""
-    deleted = document_service.delete_document(document_id)
+    deleted = document_service.delete_document(document_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Document {document_id} not found.")
     return {"status": "deleted", "id": document_id}
@@ -813,6 +837,7 @@ def delete_document(document_id: int = Path(..., gt=0)) -> dict[str, object]:
 @app.post("/api/emails/generate", response_model=EmailGenerateWithReceiptResponse)
 def generate_email(
     payload: EmailGenerateRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> EmailGenerateWithReceiptResponse:
     """Generate a reviewable email draft using Sarvam 105B with a pending receipt."""
     recipient_context = (
@@ -827,6 +852,7 @@ def generate_email(
             generation_status="failed",
             save_status="not_attempted",
             error_message=str(exc),
+            user_id=user_id,
         )
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
@@ -836,6 +862,7 @@ def generate_email(
             generation_status="failed",
             save_status="not_attempted",
             error_message=str(exc),
+            user_id=user_id,
         )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -845,6 +872,7 @@ def generate_email(
         generation_status="succeeded",
         generated_subject=draft.subject,
         save_status="pending",
+        user_id=user_id,
     )
     return EmailGenerateWithReceiptResponse(
         subject=draft.subject,
@@ -855,9 +883,11 @@ def generate_email(
 
 
 @app.get("/api/emails/receipts", response_model=list[EmailReceiptResponse])
-def list_email_receipts() -> list[EmailReceiptResponse]:
+def list_email_receipts(
+    user_id: int = Depends(get_required_user_id),
+) -> list[EmailReceiptResponse]:
     """List persisted email execution receipts."""
-    return email_receipt_service.list_receipts()
+    return email_receipt_service.list_receipts(user_id=user_id)
 
 
 @app.post(
@@ -865,10 +895,15 @@ def list_email_receipts() -> list[EmailReceiptResponse]:
     response_model=EmailDraftWithReceiptResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_email(payload: EmailDraftCreate) -> EmailDraftWithReceiptResponse:
+def create_email(
+    payload: EmailDraftCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> EmailDraftWithReceiptResponse:
     """Save a new email draft in SQLite (updating execution receipt if AI-generated)."""
     if payload.execution_id is not None:
-        existing_receipt = email_receipt_service.get_receipt(payload.execution_id)
+        existing_receipt = email_receipt_service.get_receipt(
+            payload.execution_id, user_id=user_id
+        )
         if existing_receipt is None:
             raise HTTPException(
                 status_code=404,
@@ -888,9 +923,9 @@ def create_email(payload: EmailDraftCreate) -> EmailDraftWithReceiptResponse:
     try:
         if payload.execution_id is not None:
             return email_service.create_email_draft_with_receipt(
-                payload, payload.execution_id
+                payload, payload.execution_id, user_id=user_id
             )
-        saved_draft = email_service.create_email_draft(payload)
+        saved_draft = email_service.create_email_draft(payload, user_id=user_id)
         return EmailDraftWithReceiptResponse(
             **saved_draft.model_dump(),
             receipt=None,
@@ -905,6 +940,7 @@ def create_email(payload: EmailDraftCreate) -> EmailDraftWithReceiptResponse:
                 save_status="failed",
                 generated_subject=payload.subject,
                 error_message="Failed to save email draft to database.",
+                user_id=user_id,
             )
         raise HTTPException(
             status_code=500,
@@ -913,15 +949,20 @@ def create_email(payload: EmailDraftCreate) -> EmailDraftWithReceiptResponse:
 
 
 @app.get("/api/emails", response_model=list[EmailDraftResponse])
-def list_emails() -> list[EmailDraftResponse]:
+def list_emails(
+    user_id: int = Depends(get_required_user_id),
+) -> list[EmailDraftResponse]:
     """List all saved email drafts."""
-    return email_service.list_email_drafts()
+    return email_service.list_email_drafts(user_id=user_id)
 
 
 @app.get("/api/emails/{email_id}", response_model=EmailDraftResponse)
-def get_email(email_id: int = Path(..., gt=0)) -> EmailDraftResponse:
+def get_email(
+    email_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> EmailDraftResponse:
     """Retrieve a single saved email draft by ID."""
-    draft = email_service.get_email_draft(email_id)
+    draft = email_service.get_email_draft(email_id, user_id=user_id)
     if draft is None:
         raise HTTPException(status_code=404, detail=f"Email draft {email_id} not found.")
     return draft
@@ -931,10 +972,11 @@ def get_email(email_id: int = Path(..., gt=0)) -> EmailDraftResponse:
 def update_email(
     payload: EmailDraftUpdate,
     email_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> EmailDraftResponse:
     """Update fields on an existing email draft."""
     try:
-        draft = email_service.update_email_draft(email_id, payload)
+        draft = email_service.update_email_draft(email_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if draft is None:
@@ -943,20 +985,26 @@ def update_email(
 
 
 @app.delete("/api/emails/{email_id}")
-def delete_email(email_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_email(
+    email_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete an email draft by ID."""
-    deleted = email_service.delete_email_draft(email_id)
+    deleted = email_service.delete_email_draft(email_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Email draft {email_id} not found.")
     return {"status": "deleted", "id": email_id}
 
 
 @app.post("/api/research", response_model=ResearchExecuteResponse)
-def run_research(payload: ResearchRequest) -> ResearchExecuteResponse:
+def run_research(
+    payload: ResearchRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> ResearchExecuteResponse:
     """Execute a web research query with configured search provider + Sarvam 105B."""
     try:
         return research_service.execute_research(
-            payload.query, max_results=payload.max_results
+            payload.query, max_results=payload.max_results, user_id=user_id
         )
     except (SearchConfigurationError, SarvamConfigurationError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -965,21 +1013,28 @@ def run_research(payload: ResearchRequest) -> ResearchExecuteResponse:
 
 
 @app.get("/api/research/history", response_model=list[ResearchRecordResponse])
-def list_research_history() -> list[ResearchRecordResponse]:
+def list_research_history(
+    user_id: int = Depends(get_required_user_id),
+) -> list[ResearchRecordResponse]:
     """Retrieve previous research records."""
-    return research_service.list_research_records()
+    return research_service.list_research_records(user_id=user_id)
 
 
 @app.get("/api/research/receipts", response_model=list[ResearchReceiptResponse])
-def list_research_receipts() -> list[ResearchReceiptResponse]:
+def list_research_receipts(
+    user_id: int = Depends(get_required_user_id),
+) -> list[ResearchReceiptResponse]:
     """Retrieve research execution receipts."""
-    return research_service.list_research_receipts()
+    return research_service.list_research_receipts(user_id=user_id)
 
 
 @app.get("/api/research/{research_id}", response_model=ResearchRecordResponse)
-def get_research(research_id: int = Path(..., gt=0)) -> ResearchRecordResponse:
+def get_research(
+    research_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> ResearchRecordResponse:
     """Retrieve one saved research record by ID."""
-    record = research_service.get_research_record(research_id)
+    record = research_service.get_research_record(research_id, user_id=user_id)
     if record is None:
         raise HTTPException(
             status_code=404, detail=f"Research record {research_id} not found."
@@ -988,9 +1043,12 @@ def get_research(research_id: int = Path(..., gt=0)) -> ResearchRecordResponse:
 
 
 @app.delete("/api/research/{research_id}")
-def delete_research(research_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_research(
+    research_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a saved research record by ID."""
-    deleted = research_service.delete_research_record(research_id)
+    deleted = research_service.delete_research_record(research_id, user_id=user_id)
     if not deleted:
         raise HTTPException(
             status_code=404, detail=f"Research record {research_id} not found."
@@ -1004,6 +1062,7 @@ def delete_research(research_id: int = Path(..., gt=0)) -> dict[str, object]:
 )
 def check_calendar_conflicts(
     payload: CalendarConflictCheckRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> CalendarConflictCheckResponse:
     """Check whether a proposed time range conflicts with scheduled events."""
     conflicts = calendar_service.find_conflicts(
@@ -1011,6 +1070,7 @@ def check_calendar_conflicts(
         payload.end_datetime,
         all_day=payload.all_day,
         exclude_event_id=payload.exclude_event_id,
+        user_id=user_id,
     )
     return CalendarConflictCheckResponse(
         has_conflict=len(conflicts) > 0,
@@ -1024,12 +1084,14 @@ def check_calendar_conflicts(
 )
 def get_calendar_availability(
     payload: CalendarAvailabilityRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> CalendarAvailabilityResponse:
     """Find available time slots within a requested date range and duration."""
     return calendar_service.find_available_slots(
         payload.start_datetime,
         payload.end_datetime,
         duration_minutes=payload.duration_minutes,
+        user_id=user_id,
     )
 
 
@@ -1037,18 +1099,17 @@ def get_calendar_availability(
     "/api/calendar/smart-schedule",
     response_model=SmartScheduleResponse,
 )
-def smart_schedule(payload: SmartScheduleRequest) -> SmartScheduleResponse:
+def smart_schedule(
+    payload: SmartScheduleRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> SmartScheduleResponse:
     """Interpret a natural-language scheduling request and suggest free slots."""
     try:
-        return scheduling_service.suggest_schedule(payload)
+        return scheduling_service.suggest_schedule(payload, user_id=user_id)
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-
-
-
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1058,10 +1119,13 @@ def smart_schedule(payload: SmartScheduleRequest) -> SmartScheduleResponse:
     response_model=CalendarEventResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_calendar_event(payload: CalendarEventCreate) -> CalendarEventResponse:
+def create_calendar_event(
+    payload: CalendarEventCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> CalendarEventResponse:
     """Create a local SQLite calendar event."""
     try:
-        return calendar_service.create_event(payload)
+        return calendar_service.create_event(payload, user_id=user_id)
     except CalendarConflictError as exc:
         raise HTTPException(
             status_code=409,
@@ -1081,6 +1145,7 @@ def list_calendar_events(
     start_after: str | None = Query(default=None),
     end_before: str | None = Query(default=None),
     event_status: CalendarEventStatus | None = Query(default=None, alias="status"),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[CalendarEventResponse]:
     """List local calendar events with optional date-range and status filters."""
     try:
@@ -1088,21 +1153,27 @@ def list_calendar_events(
             start_after=start_after,
             end_before=end_before,
             status=event_status,
+            user_id=user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/calendar/receipts", response_model=list[CalendarReceiptResponse])
-def list_calendar_receipts() -> list[CalendarReceiptResponse]:
+def list_calendar_receipts(
+    user_id: int = Depends(get_required_user_id),
+) -> list[CalendarReceiptResponse]:
     """List calendar execution receipts."""
-    return calendar_service.list_receipts()
+    return calendar_service.list_receipts(user_id=user_id)
 
 
 @app.get("/api/calendar/events/{event_id}", response_model=CalendarEventResponse)
-def get_calendar_event(event_id: int = Path(..., gt=0)) -> CalendarEventResponse:
+def get_calendar_event(
+    event_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> CalendarEventResponse:
     """Retrieve a single calendar event by ID."""
-    event = calendar_service.get_event(event_id)
+    event = calendar_service.get_event(event_id, user_id=user_id)
     if event is None:
         raise HTTPException(
             status_code=404, detail=f"Calendar event {event_id} not found."
@@ -1114,10 +1185,11 @@ def get_calendar_event(event_id: int = Path(..., gt=0)) -> CalendarEventResponse
 def update_calendar_event(
     payload: CalendarEventUpdate,
     event_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> CalendarEventResponse:
     """Update fields on an existing calendar event."""
     try:
-        event = calendar_service.update_event(event_id, payload)
+        event = calendar_service.update_event(event_id, payload, user_id=user_id)
     except CalendarConflictError as exc:
         raise HTTPException(
             status_code=409,
@@ -1139,9 +1211,12 @@ def update_calendar_event(
     "/api/calendar/events/{event_id}/cancel",
     response_model=CalendarEventResponse,
 )
-def cancel_calendar_event(event_id: int = Path(..., gt=0)) -> CalendarEventResponse:
+def cancel_calendar_event(
+    event_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> CalendarEventResponse:
     """Cancel a calendar event without deleting its historical record."""
-    event = calendar_service.cancel_event(event_id)
+    event = calendar_service.cancel_event(event_id, user_id=user_id)
     if event is None:
         raise HTTPException(
             status_code=404, detail=f"Calendar event {event_id} not found."
@@ -1150,9 +1225,12 @@ def cancel_calendar_event(event_id: int = Path(..., gt=0)) -> CalendarEventRespo
 
 
 @app.delete("/api/calendar/events/{event_id}")
-def delete_calendar_event(event_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_calendar_event(
+    event_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a calendar event by ID while retaining its execution receipt."""
-    deleted = calendar_service.delete_event(event_id)
+    deleted = calendar_service.delete_event(event_id, user_id=user_id)
     if not deleted:
         raise HTTPException(
             status_code=404, detail=f"Calendar event {event_id} not found."
@@ -1164,10 +1242,13 @@ def delete_calendar_event(event_id: int = Path(..., gt=0)) -> dict[str, object]:
     "/api/agent/workflows/plan",
     response_model=WorkflowPlanResponse,
 )
-def plan_agent_workflow(payload: WorkflowPlanRequest) -> WorkflowPlanResponse:
+def plan_agent_workflow(
+    payload: WorkflowPlanRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> WorkflowPlanResponse:
     """Plan a structured multi-step workflow without persisting or executing tools."""
     try:
-        return workflow_service.plan_workflow(payload)
+        return workflow_service.plan_workflow(payload, user_id=user_id)
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
@@ -1185,10 +1266,13 @@ def plan_agent_workflow(payload: WorkflowPlanRequest) -> WorkflowPlanResponse:
     response_model=WorkflowResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_workflow(payload: WorkflowCreateRequest) -> WorkflowResponse:
+def create_workflow(
+    payload: WorkflowCreateRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> WorkflowResponse:
     """Plan a structured multi-step workflow and execute eligible steps."""
     try:
-        return workflow_service.create_workflow(payload)
+        return workflow_service.create_workflow(payload, user_id=user_id)
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SarvamUpstreamError as exc:
@@ -1202,25 +1286,31 @@ def create_workflow(payload: WorkflowCreateRequest) -> WorkflowResponse:
 
 
 @app.get("/api/workflows", response_model=list[WorkflowResponse])
-def list_workflows() -> list[WorkflowResponse]:
+def list_workflows(user_id: int = Depends(get_required_user_id)) -> list[WorkflowResponse]:
     """List persisted workflows ordered newest first."""
-    return workflow_service.list_workflows()
+    return workflow_service.list_workflows(user_id=user_id)
 
 
 @app.get("/api/workflows/{workflow_id}", response_model=WorkflowResponse)
-def get_workflow(workflow_id: int = Path(..., gt=0)) -> WorkflowResponse:
+def get_workflow(
+    workflow_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> WorkflowResponse:
     """Retrieve a persisted workflow and its steps."""
-    wf = workflow_service.get_workflow(workflow_id)
+    wf = workflow_service.get_workflow(workflow_id, user_id=user_id)
     if wf is None:
         raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found.")
     return wf
 
 
 @app.post("/api/workflows/{workflow_id}/run", response_model=WorkflowResponse)
-def run_workflow(workflow_id: int = Path(..., gt=0)) -> WorkflowResponse:
+def run_workflow(
+    workflow_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> WorkflowResponse:
     """Resume executing eligible pending steps of a persisted workflow."""
     try:
-        return workflow_service.run_workflow(workflow_id)
+        return workflow_service.run_workflow(workflow_id, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1233,11 +1323,12 @@ def approve_workflow_step(
     payload: WorkflowStepApproveRequest,
     workflow_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> WorkflowResponse:
     """Approve or reject a paused workflow step and resume execution."""
     try:
         return workflow_service.approve_workflow_step(
-            workflow_id, step_id, payload.approved, payload.inputs
+            workflow_id, step_id, payload.approved, payload.inputs, user_id=user_id
         )
     except ValueError as exc:
         msg = str(exc)
@@ -1250,9 +1341,12 @@ def approve_workflow_step(
 
 
 @app.post("/api/workflows/{workflow_id}/cancel", response_model=WorkflowResponse)
-def cancel_workflow(workflow_id: int = Path(..., gt=0)) -> WorkflowResponse:
+def cancel_workflow(
+    workflow_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> WorkflowResponse:
     """Cancel a workflow and skip remaining unexecuted steps."""
-    wf = workflow_service.cancel_workflow(workflow_id)
+    wf = workflow_service.cancel_workflow(workflow_id, user_id=user_id)
     if wf is None:
         raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found.")
     return wf
@@ -1265,10 +1359,11 @@ def cancel_workflow(workflow_id: int = Path(..., gt=0)) -> WorkflowResponse:
 def retry_workflow_step(
     workflow_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> WorkflowResponse:
     """Safely retry an eligible failed workflow step."""
     try:
-        return workflow_service.retry_workflow_step(workflow_id, step_id)
+        return workflow_service.retry_workflow_step(workflow_id, step_id, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except LookupError as exc:
@@ -1494,10 +1589,13 @@ def synthesize_voice(payload: VoiceSynthesizeRequest) -> VoiceSynthesizeResponse
     response_model=MemoryResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_memory(payload: MemoryCreate) -> MemoryResponse:
+def create_memory(
+    payload: MemoryCreate,
+    user_id: int = Depends(get_required_user_id),
+) -> MemoryResponse:
     """Save a user-approved personal memory (rejects secrets/credentials)."""
     try:
-        return memory_service.create_memory(payload)
+        return memory_service.create_memory(payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1507,23 +1605,32 @@ def list_memories(
     memory_type: MemoryType | None = Query(default=None),
     memory_status: str = Query(default="active", alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[MemoryResponse]:
     """List saved personal memories."""
     return memory_service.list_memories(
-        memory_type=memory_type, status=memory_status, limit=limit
+        memory_type=memory_type, status=memory_status, limit=limit, user_id=user_id
     )
 
 
 @app.post("/api/memories/search", response_model=list[MemoryResponse])
-def search_memories(payload: MemorySearchRequest) -> list[MemoryResponse]:
+def search_memories(
+    payload: MemorySearchRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> list[MemoryResponse]:
     """Retrieve bounded relevant active memories for a query."""
-    return memory_service.search_memories(payload.query, limit=payload.limit)
+    return memory_service.search_memories(
+        payload.query, limit=payload.limit, user_id=user_id
+    )
 
 
 @app.get("/api/memories/{memory_id}", response_model=MemoryResponse)
-def get_memory(memory_id: int = Path(..., gt=0)) -> MemoryResponse:
+def get_memory(
+    memory_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MemoryResponse:
     """Retrieve a single memory by ID."""
-    mem = memory_service.get_memory(memory_id)
+    mem = memory_service.get_memory(memory_id, user_id=user_id)
     if mem is None:
         raise HTTPException(status_code=404, detail=f"Memory {memory_id} not found.")
     return mem
@@ -1533,10 +1640,11 @@ def get_memory(memory_id: int = Path(..., gt=0)) -> MemoryResponse:
 def update_memory(
     payload: MemoryUpdate,
     memory_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> MemoryResponse:
     """Edit or archive an existing memory."""
     try:
-        mem = memory_service.update_memory(memory_id, payload)
+        mem = memory_service.update_memory(memory_id, payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if mem is None:
@@ -1545,9 +1653,12 @@ def update_memory(
 
 
 @app.delete("/api/memories/{memory_id}")
-def delete_memory(memory_id: int = Path(..., gt=0)) -> dict[str, object]:
+def delete_memory(
+    memory_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, object]:
     """Delete a memory by ID."""
-    deleted = memory_service.delete_memory(memory_id)
+    deleted = memory_service.delete_memory(memory_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Memory {memory_id} not found.")
     return {"status": "deleted", "id": memory_id}
@@ -1556,20 +1667,22 @@ def delete_memory(memory_id: int = Path(..., gt=0)) -> dict[str, object]:
 @app.post("/api/memories/capture", response_model=MemoryCaptureResult)
 def capture_conversational_memory(
     payload: MemoryCaptureRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> MemoryCaptureResult:
     """Evaluate a user instruction for explicit, edit, delete, or inferred memory capture."""
     return memory_service.process_conversational_memory(
-        payload.instruction, language=payload.language
+        payload.instruction, language=payload.language, user_id=user_id
     )
 
 
 @app.post("/api/memories/capture/confirm", response_model=MemoryCaptureResult)
 def confirm_conversational_memory(
     payload: MemoryCaptureConfirmRequest,
+    user_id: int = Depends(get_required_user_id),
 ) -> MemoryCaptureResult:
     """Save or decline an inferred memory suggestion after user confirmation."""
     try:
-        return memory_service.confirm_memory_suggestion(payload)
+        return memory_service.confirm_memory_suggestion(payload, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1578,11 +1691,12 @@ def confirm_conversational_memory(
 def get_daily_briefing(
     local_now: str | None = Query(default=None),
     language: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> DailyBriefingResponse:
     """Return an on-demand, source-referenced personal daily briefing."""
     try:
         return proactive_service.generate_daily_briefing(
-            local_now=local_now, language=language
+            local_now=local_now, language=language, user_id=user_id
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1591,35 +1705,42 @@ def get_daily_briefing(
 @app.get("/api/agent/insights", response_model=list[ProactiveInsight])
 def get_proactive_insights(
     local_now: str | None = Query(default=None),
+    user_id: int = Depends(get_required_user_id),
 ) -> list[ProactiveInsight]:
     """Return deterministic, reviewable proactive insights."""
     try:
-        return proactive_service.generate_insights(local_now=local_now)
+        return proactive_service.generate_insights(local_now=local_now, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/agent/insights/{insight_id}/dismiss")
-def dismiss_proactive_insight(insight_id: str = Path(..., min_length=1)) -> dict[str, str]:
+def dismiss_proactive_insight(
+    insight_id: str = Path(..., min_length=1),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, str]:
     """Dismiss a proactive insight so it does not reappear."""
     try:
-        return proactive_service.dismiss_insight(insight_id)
+        return proactive_service.dismiss_insight(insight_id, user_id=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/agent/proactive/settings", response_model=ProactiveSettingsResponse)
-def get_proactive_settings() -> ProactiveSettingsResponse:
+def get_proactive_settings(
+    user_id: int = Depends(get_required_user_id),
+) -> ProactiveSettingsResponse:
     """Retrieve user-controlled proactive assistant settings."""
-    return proactive_service.get_settings()
+    return proactive_service.get_settings(user_id=user_id)
 
 
 @app.patch("/api/agent/proactive/settings", response_model=ProactiveSettingsResponse)
 def update_proactive_settings(
     payload: ProactiveSettingsUpdate,
+    user_id: int = Depends(get_required_user_id),
 ) -> ProactiveSettingsResponse:
     """Update user-controlled proactive assistant settings."""
-    return proactive_service.update_settings(payload)
+    return proactive_service.update_settings(payload, user_id=user_id)
 
 
 @app.post("/api/goals/plan", response_model=GoalBreakdownResponse)
@@ -1749,10 +1870,13 @@ def execute_goal_step(
 # Mission Mode Endpoints (Flagship)
 # =========================================================
 @app.post("/api/missions/plan", response_model=MissionPlanResponse)
-def plan_mission_endpoint(payload: MissionPlanRequest) -> MissionPlanResponse:
+def plan_mission_endpoint(
+    payload: MissionPlanRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> MissionPlanResponse:
     """Interpret an objective into an editable multi-step mission plan."""
     try:
-        return mission_service.plan_mission(payload)
+        return mission_service.plan_mission(payload, user_id=user_id)
     except ToolNotRegisteredError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1768,10 +1892,13 @@ def plan_mission_endpoint(payload: MissionPlanRequest) -> MissionPlanResponse:
     response_model=MissionResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_mission_endpoint(payload: MissionCreateRequest) -> MissionResponse:
+def create_mission_endpoint(
+    payload: MissionCreateRequest,
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     """Persist a mission and optionally start execution."""
     try:
-        return mission_service.create_mission(payload)
+        return mission_service.create_mission(payload, user_id=user_id)
     except ToolNotRegisteredError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1779,15 +1906,20 @@ def create_mission_endpoint(payload: MissionCreateRequest) -> MissionResponse:
 
 
 @app.get("/api/missions", response_model=list[MissionResponse])
-def list_missions_endpoint() -> list[MissionResponse]:
+def list_missions_endpoint(
+    user_id: int = Depends(get_required_user_id),
+) -> list[MissionResponse]:
     """List persisted missions ordered newest first."""
-    return mission_service.list_missions()
+    return mission_service.list_missions(user_id=user_id)
 
 
 @app.get("/api/missions/{mission_id}", response_model=MissionResponse)
-def get_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse:
+def get_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     """Retrieve a mission with live synchronized step states and linked resources."""
-    mission = mission_service.get_mission(mission_id)
+    mission = mission_service.get_mission(mission_id, user_id=user_id)
     if mission is None:
         raise HTTPException(status_code=404, detail=f"Mission {mission_id} not found.")
     return mission
@@ -1800,10 +1932,13 @@ def update_mission_step_endpoint(
     payload: MissionStepUpdate,
     mission_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> MissionResponse:
     """Edit a draft mission step before execution."""
     try:
-        mission = mission_service.update_draft_step(mission_id, step_id, payload)
+        mission = mission_service.update_draft_step(
+            mission_id, step_id, payload, user_id=user_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1816,10 +1951,13 @@ def update_mission_step_endpoint(
 
 
 @app.post("/api/missions/{mission_id}/start", response_model=MissionResponse)
-def start_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse:
+def start_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     """Start executing a draft mission via the Unified AI Execution Engine."""
     try:
-        return mission_service.start_mission(mission_id)
+        return mission_service.start_mission(mission_id, user_id=user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1836,10 +1974,13 @@ def approve_mission_step_endpoint(
     payload: MissionApproveStepRequest,
     mission_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> MissionResponse:
     """Explicitly approve and execute a mission step."""
     try:
-        return mission_service.approve_mission_step(mission_id, step_id, payload)
+        return mission_service.approve_mission_step(
+            mission_id, step_id, payload, user_id=user_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1855,10 +1996,11 @@ def approve_mission_step_endpoint(
 def retry_mission_step_endpoint(
     mission_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
 ) -> MissionResponse:
     """Safely retry an eligible failed mission step."""
     try:
-        return mission_service.retry_mission_step(mission_id, step_id)
+        return mission_service.retry_mission_step(mission_id, step_id, user_id=user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1868,9 +2010,12 @@ def retry_mission_step_endpoint(
 
 
 @app.post("/api/missions/{mission_id}/pause", response_model=MissionResponse)
-def pause_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse:
+def pause_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     try:
-        mission = mission_service.pause_mission(mission_id)
+        mission = mission_service.pause_mission(mission_id, user_id=user_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if mission is None:
@@ -1879,9 +2024,12 @@ def pause_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse
 
 
 @app.post("/api/missions/{mission_id}/resume", response_model=MissionResponse)
-def resume_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse:
+def resume_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     try:
-        mission = mission_service.resume_mission(mission_id)
+        mission = mission_service.resume_mission(mission_id, user_id=user_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if mission is None:
@@ -1890,9 +2038,12 @@ def resume_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionRespons
 
 
 @app.post("/api/missions/{mission_id}/cancel", response_model=MissionResponse)
-def cancel_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionResponse:
+def cancel_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> MissionResponse:
     try:
-        mission = mission_service.cancel_mission(mission_id)
+        mission = mission_service.cancel_mission(mission_id, user_id=user_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if mission is None:
@@ -1901,8 +2052,11 @@ def cancel_mission_endpoint(mission_id: int = Path(..., gt=0)) -> MissionRespons
 
 
 @app.delete("/api/missions/{mission_id}")
-def delete_mission_endpoint(mission_id: int = Path(..., gt=0)) -> dict[str, Any]:
-    if not mission_service.delete_mission(mission_id):
+def delete_mission_endpoint(
+    mission_id: int = Path(..., gt=0),
+    user_id: int = Depends(get_required_user_id),
+) -> dict[str, Any]:
+    if not mission_service.delete_mission(mission_id, user_id=user_id):
         raise HTTPException(status_code=404, detail=f"Mission {mission_id} not found.")
     return {"status": "deleted", "mission_id": mission_id}
 
