@@ -127,7 +127,7 @@ pg_dump "$DATABASE_URL" -Fc -f doit_pg_pre_migration.dump
 .venv/bin/python -m backend.app.services.migration_service --sqlite-path backend/doit_ai.db --execute --resume
 ```
 
-- **Rollback:** The migration runs in a single PostgreSQL transaction and rolls back automatically on any failure or mismatch; if needed after completion, restore from `doit_pg_pre_migration.dump` (`pg_restore`) or keep using the untouched `backend/doit_ai.db` with `DATABASE_URL` unset.
+- **Rollback:** Migrations run in a single PostgreSQL transaction and roll back automatically on any failure or mismatch. If a rollback is needed *after* completion, **do not** run `pg_restore --clean` directly over a live database with post-migration writes; instead, restore `doit_pg_pre_migration.dump` into a **separate** Neon branch or clean target database, verify row counts/integrity, and perform a controlled `DATABASE_URL` cutover (or revert to the untouched `backend/doit_ai.db` with `DATABASE_URL` unset).
 
 ## Docker Production Deployment
 
