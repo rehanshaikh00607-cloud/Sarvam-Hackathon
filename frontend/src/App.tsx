@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import Sidebar, { NavViewId, ThemeMode } from "./components/Sidebar";
 import LoginView from "./components/LoginView";
+import { useAuth } from "./auth/AuthContext";
+import { isStaleAuthEpoch } from "./auth/authClient";
 import {
   ActivityHistoryView,
   RecentExecutionsView,
@@ -197,16 +199,14 @@ export default function App() {
   );
   const [chatResetKey, setChatResetKey] = useState(0);
 
+  const { status: authStatus, user, logout, notifySessionExpired } = useAuth();
   const [task, setTask] = useState("");
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("checking");
-  const [authState, setAuthState] = useState<
-    "checking" | "unauthenticated" | "authenticated"
-  >("checking");
-  const [authConfigured, setAuthConfigured] = useState(true);
   const [backendApp, setBackendApp] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const isSubmittingPlanRef = useRef(false);
+  const authEpochRef = useRef(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [failedRequest, setFailedRequest] = useState<string | null>(null);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
@@ -259,35 +259,25 @@ export default function App() {
       }
     }
 
-    async function checkAuthStatus() {
-      try {
-        const response = await fetch("/api/auth/status", {
-          credentials: "same-origin",
-        });
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const data: { authenticated?: boolean; auth_configured?: boolean } =
-          await response.json();
-        if (!isMounted) return;
-        setAuthConfigured(Boolean(data.auth_configured));
-        setAuthState(data.authenticated ? "authenticated" : "unauthenticated");
-      } catch {
-        if (isMounted) {
-          setAuthState("unauthenticated");
-        }
-      }
-    }
-
     checkBackendHealth();
-    checkAuthStatus();
     return () => {
       isMounted = false;
     };
   }, []);
 
   useEffect(() => {
-    if (authState !== "authenticated") return;
+    authEpochRef.current += 1;
+    if (authStatus !== "authenticated") {
+      setSavedTasks([]);
+      setPlan(null);
+      setLastRequest(null);
+      setDrafts({});
+      setExecutionStates({});
+      setSelectedWorkflowId(null);
+      setErrorMessage(null);
+      setFailedRequest(null);
+      return;
+    }
     let isMounted = true;
 
     async function loadSavedTasks() {
@@ -297,7 +287,7 @@ export default function App() {
           credentials: "same-origin",
         });
         if (response.status === 401) {
-          if (isMounted) setAuthState("unauthenticated");
+          if (isMounted) notifySessionExpired();
           return;
         }
         if (!response.ok) {
@@ -327,18 +317,10 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, [authState]);
+  }, [authStatus, user?.id, notifySessionExpired]);
 
   async function handleLogout() {
-    try {
-      await fetch("/api/auth/logout", {
-        method: "POST",
-        credentials: "same-origin",
-      });
-    } finally {
-      setSavedTasks([]);
-      setAuthState("unauthenticated");
-    }
+    await logout();
   }
 
   async function submitPlanRequest(requestText: string) {
@@ -351,6 +333,7 @@ export default function App() {
       return;
     }
 
+    const startedEpoch = authEpochRef.current;
     isSubmittingPlanRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
@@ -359,11 +342,16 @@ export default function App() {
     try {
       const response = await fetch("/api/agent/plan", {
         method: "POST",
+        credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ request: trimmed }),
       });
+
+      if (isStaleAuthEpoch(startedEpoch, authEpochRef.current)) {
+        return;
+      }
 
       if (!response.ok) {
         let detail =
@@ -382,6 +370,9 @@ export default function App() {
       }
 
       const data: PlanResponse = await response.json();
+      if (isStaleAuthEpoch(startedEpoch, authEpochRef.current)) {
+        return;
+      }
       setPlan(data);
       setLastRequest(trimmed);
       setDrafts(buildInitialDrafts(data.steps));
@@ -389,6 +380,9 @@ export default function App() {
       setFailedRequest(null);
       setTask("");
     } catch (error) {
+      if (isStaleAuthEpoch(startedEpoch, authEpochRef.current)) {
+        return;
+      }
       const message =
         error instanceof Error && error.message
           ? error.message
@@ -791,7 +785,7 @@ export default function App() {
     },
   ];
 
-  if (authState === "checking") {
+  if (authStatus === "initializing") {
     return (
       <main className="login-page" aria-busy="true">
         <div className="login-card">
@@ -801,17 +795,12 @@ export default function App() {
     );
   }
 
-  if (authState === "unauthenticated") {
-    return (
-      <LoginView
-        authConfigured={authConfigured}
-        onLoginSuccess={() => setAuthState("authenticated")}
-      />
-    );
+  if (authStatus === "unauthenticated" || authStatus === "session_expired") {
+    return <LoginView />;
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" key={user?.id ?? "owner"}>
       <Sidebar
         activeView={activeView}
         onSelectView={navigateTo}
@@ -825,6 +814,7 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         connectionStatus={connectionStatus}
+        user={user}
         onLogout={handleLogout}
       />
 

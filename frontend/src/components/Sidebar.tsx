@@ -17,9 +17,11 @@ import {
   Sun,
   Sunrise,
   Target,
+  User,
   Bell,
   X,
 } from "lucide-react";
+import type { AuthUser } from "../auth/authClient";
 import "./Sidebar.css";
 
 export type NavViewId =
@@ -77,6 +79,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   connectionStatus: "checking" | "connected" | "disconnected";
+  user: AuthUser | null;
   onLogout: () => void;
 }
 
@@ -91,6 +94,7 @@ export default function Sidebar({
   mobileOpen,
   onCloseMobile,
   connectionStatus,
+  user,
   onLogout,
 }: SidebarProps) {
   function handleNavClick(id: NavViewId) {
@@ -205,6 +209,26 @@ export default function Sidebar({
               </span>
             )}
           </div>
+
+          {user && !collapsed && (
+            <div
+              className="sidebar-status-row"
+              style={{ marginBottom: 4 }}
+              title={user.email ?? user.display_name}
+            >
+              <User size={15} strokeWidth={1.85} className="sidebar-icon" />
+              <span
+                className="sidebar-status-text"
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {user.display_name}
+              </span>
+            </div>
+          )}
 
           <button
             type="button"
