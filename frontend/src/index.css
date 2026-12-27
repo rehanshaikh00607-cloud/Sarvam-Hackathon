@@ -505,7 +505,8 @@ select:disabled {
   color: var(--text-muted);
 }
 
-.field-input {
+.field-input,
+.text-input {
   width: 100%;
   padding: 8px 10px;
   font-size: 0.9rem;
@@ -516,9 +517,10 @@ select:disabled {
   color: var(--text-primary);
 }
 
-.field-input:focus {
+.field-input:focus,
+.text-input:focus {
   outline: none;
-  border-color: #2563eb;
+  border-color: var(--accent);
 }
 
 .field-textarea {
@@ -1831,6 +1833,7 @@ a:focus-visible {
 }
 
 [data-theme="dark"] .field-input,
+[data-theme="dark"] .text-input,
 [data-theme="dark"] .task-input,
 [data-theme="dark"] .execution-textarea {
   background: var(--bg-input);
