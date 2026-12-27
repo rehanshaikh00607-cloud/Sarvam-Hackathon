@@ -290,6 +290,38 @@ export default function ProactiveSection({
       ) : (
         briefing && (
           <div className="proactive-grid">
+            {briefing.overdue_items.length === 0 &&
+              briefing.priority_items.length === 0 &&
+              briefing.pending_tasks.length === 0 &&
+              briefing.todays_events.length === 0 &&
+              briefing.upcoming_reminders.length === 0 &&
+              briefing.active_goals.length === 0 && (
+                <div className="empty-state-card">
+                  <p className="empty-state-title">No tasks scheduled yet.</p>
+                  <p className="empty-state-desc">
+                    Your daily briefing will highlight priorities, events, reminders, and goals as you add them.
+                  </p>
+                  {onNavigate && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
+                      <button
+                        type="button"
+                        className="create-doc-button"
+                        onClick={() => onNavigate("tasks")}
+                      >
+                        Create your first task
+                      </button>
+                      <button
+                        type="button"
+                        className="edit-button"
+                        onClick={() => onNavigate("missions")}
+                      >
+                        Plan your first mission
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
             <div className="proactive-summary-card">
               <p className="plan-summary">{briefing.summary}</p>
               {briefing.suggested_next_actions.length > 0 && (

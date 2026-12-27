@@ -474,7 +474,14 @@ export default function RemindersSection() {
       {loading ? (
         <p className="saved-empty">Loading reminders...</p>
       ) : reminders.length === 0 ? (
-        <p className="saved-empty">No {filter === "all" ? "" : filter} reminders.</p>
+        <div className="empty-state-card">
+          <p className="empty-state-title">
+            No {filter === "all" ? "" : `${filter} `}reminders yet
+          </p>
+          <p className="empty-state-desc">
+            Create a natural-language or scheduled reminder above.
+          </p>
+        </div>
       ) : (
         <ul className="saved-tasks-list">
           {reminders.map((rem) => (

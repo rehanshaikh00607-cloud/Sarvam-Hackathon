@@ -516,9 +516,12 @@ export default function ResearchSection() {
         )}
 
         {!loadingInitial && history.length === 0 && (
-          <p className="saved-empty">
-            No research history yet. Enter a query above to run web research.
-          </p>
+          <div className="empty-state-card">
+            <p className="empty-state-title">Start your first AI research</p>
+            <p className="empty-state-desc">
+              Enter a question above to run web research and synthesize cited findings.
+            </p>
+          </div>
         )}
 
         {!loadingInitial && history.length > 0 && (

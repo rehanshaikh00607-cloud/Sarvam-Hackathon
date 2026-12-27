@@ -1194,13 +1194,18 @@ export default function CalendarSection() {
         </div>
 
         {loading && (
-          <p className="saved-empty">Loading calendar events from SQLite...</p>
+          <p className="saved-empty">Loading calendar events...</p>
         )}
 
         {!loading && selectedDayEvents.length === 0 && (
-          <p className="saved-empty">
-            No events scheduled for {selectedDateKey}.
-          </p>
+          <div className="empty-state-card">
+            <p className="empty-state-title">
+              No events scheduled for {selectedDateKey}
+            </p>
+            <p className="empty-state-desc">
+              Click &ldquo;New Event&rdquo; above to schedule an event on your calendar.
+            </p>
+          </div>
         )}
 
         {!loading && selectedDayEvents.length > 0 && (

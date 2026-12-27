@@ -362,7 +362,12 @@ export default function GoalsSection() {
       {loading ? (
         <p className="saved-empty">Loading goals...</p>
       ) : goals.length === 0 ? (
-        <p className="saved-empty">No ongoing goals yet.</p>
+        <div className="empty-state-card">
+          <p className="empty-state-title">No ongoing goals yet</p>
+          <p className="empty-state-desc">
+            Add your first goal above and let DOIT AI break it into actionable steps.
+          </p>
+        </div>
       ) : (
         <ul className="saved-tasks-list">
           {goals.map((g) => (

@@ -784,9 +784,12 @@ export default function DocumentsSection() {
       )}
 
       {!loading && documents.length === 0 && (
-        <p className="saved-empty">
-          No documents or notes yet. Click &ldquo;Create New&rdquo; to add one.
-        </p>
+        <div className="empty-state-card">
+          <p className="empty-state-title">Your documents will appear here</p>
+          <p className="empty-state-desc">
+            Click &ldquo;Create New&rdquo; or &ldquo;Generate with AI&rdquo; above to draft your first note or document.
+          </p>
+        </div>
       )}
 
       {!loading && documents.length > 0 && (

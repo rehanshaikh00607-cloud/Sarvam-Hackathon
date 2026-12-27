@@ -881,10 +881,12 @@ export default function EmailSection() {
       )}
 
       {!loading && drafts.length === 0 && (
-        <p className="saved-empty">
-          No saved email drafts yet. Click &ldquo;Generate Email with AI&rdquo;
-          to compose a draft.
-        </p>
+        <div className="empty-state-card">
+          <p className="empty-state-title">Start by creating an email draft</p>
+          <p className="empty-state-desc">
+            Click &ldquo;Generate Email with AI&rdquo; above to compose a reviewable draft.
+          </p>
+        </div>
       )}
 
       {!loading && drafts.length > 0 && (

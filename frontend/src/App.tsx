@@ -226,6 +226,30 @@ export default function App() {
   const [taskActionPending, setTaskActionPending] = useState<
     Record<number, "completing" | "deleting" | "saving">
   >({});
+  const [workspaceHasActivity, setWorkspaceHasActivity] = useState(true);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
+  const onboardingStorageKey =
+    user?.id != null
+      ? `doit_onboarding_dismissed_${user.id}`
+      : "doit_onboarding_dismissed_owner";
+
+  useEffect(() => {
+    try {
+      setOnboardingDismissed(localStorage.getItem(onboardingStorageKey) === "1");
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, [onboardingStorageKey]);
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem(onboardingStorageKey, "1");
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -235,6 +259,49 @@ export default function App() {
       // Ignore storage errors in restricted contexts.
     }
   }, [theme]);
+
+  useEffect(() => {
+    if (
+      authStatus !== "authenticated" ||
+      tasksLoading ||
+      savedTasks.length > 0 ||
+      onboardingDismissed ||
+      activeView !== "home"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    async function checkEmptyWorkspace() {
+      try {
+        const endpoints = [
+          "/api/workflows?limit=1",
+          "/api/missions",
+          "/api/documents",
+          "/api/research",
+        ];
+        const results = await Promise.all(
+          endpoints.map((ep) =>
+            fetch(ep, { credentials: "same-origin" })
+              .then((r) => (r.ok ? r.json() : []))
+              .catch(() => [])
+          )
+        );
+        if (cancelled) return;
+        const hasAny = results.some(
+          (data) => Array.isArray(data) && data.length > 0
+        );
+        setWorkspaceHasActivity(hasAny);
+      } catch {
+        if (!cancelled) {
+          setWorkspaceHasActivity(true);
+        }
+      }
+    }
+    checkEmptyWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, tasksLoading, savedTasks.length, onboardingDismissed, activeView, user?.id]);
 
   useEffect(() => {
     let isMounted = true;
@@ -269,6 +336,7 @@ export default function App() {
     authEpochRef.current += 1;
     if (authStatus !== "authenticated") {
       setSavedTasks([]);
+      setWorkspaceHasActivity(true);
       setPlan(null);
       setLastRequest(null);
       setDrafts({});
@@ -891,6 +959,73 @@ export default function App() {
                   })}
                 </section>
 
+                {!tasksLoading &&
+                  savedTasks.length === 0 &&
+                  !workspaceHasActivity &&
+                  !onboardingDismissed && (
+                  <section
+                    className="empty-state-card"
+                    aria-label="Getting started"
+                    style={{ textAlign: "left", alignItems: "flex-start" }}
+                  >
+                    <div
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "12px",
+                      }}
+                    >
+                      <h2 className="empty-state-title" style={{ fontSize: "1.1rem" }}>
+                        Welcome to DOIT AI
+                      </h2>
+                      <button
+                        type="button"
+                        className="delete-confirm-cancel"
+                        aria-label="Dismiss welcome guide"
+                        onClick={dismissOnboarding}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                    <p className="empty-state-desc" style={{ maxWidth: "none" }}>
+                      Your personal AI workspace is ready. Start by creating a task,
+                      planning a mission, or exploring your first research topic.
+                    </p>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
+                      <button
+                        type="button"
+                        className="create-doc-button"
+                        onClick={() => navigateTo("tasks")}
+                      >
+                        Create your first task
+                      </button>
+                      <button
+                        type="button"
+                        className="edit-button"
+                        onClick={() => navigateTo("missions")}
+                      >
+                        Plan your first mission
+                      </button>
+                      <button
+                        type="button"
+                        className="edit-button"
+                        onClick={() => navigateTo("research")}
+                      >
+                        Start AI research
+                      </button>
+                      <button
+                        type="button"
+                        className="view-button"
+                        onClick={() => navigateTo("documents")}
+                      >
+                        Create your first document
+                      </button>
+                    </div>
+                  </section>
+                )}
+
                 <ExecutionSection
                   externalWorkflowId={selectedWorkflowId}
                   chatResetKey={chatResetKey}
@@ -1229,10 +1364,12 @@ export default function App() {
           )}
 
           {!tasksLoading && savedTasks.length === 0 && (
-            <p className="saved-empty">
-              No saved tasks yet. Generate a plan and approve a task to save it
-              here.
-            </p>
+            <div className="empty-state-card">
+              <p className="empty-state-title">Create your first task</p>
+              <p className="empty-state-desc">
+                Use the planner above to break down a goal and approve a task to save it here.
+              </p>
+            </div>
           )}
 
           {!tasksLoading &&
