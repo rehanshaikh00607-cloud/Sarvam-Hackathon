@@ -25,7 +25,7 @@ MAX_USER_PASSWORD_LENGTH = 512
 DEFAULT_LOGIN_MAX_ATTEMPTS = 5
 DEFAULT_LOGIN_WINDOW_SECONDS = 300
 _MAX_TRACKED_LOGIN_KEYS = 1000
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+\.[^@\s.]+(?:\.[^@\s.]+)*$")
 
 _FAILED_LOGINS: dict[str, list[float]] = {}
 _ENDPOINT_RATE_BUCKETS: dict[str, dict[str, list[float]]] = {}
@@ -167,6 +167,10 @@ def validate_user_password(password: str) -> str:
     if len(password) > MAX_USER_PASSWORD_LENGTH:
         raise AuthValidationError(
             f"Password must be at most {MAX_USER_PASSWORD_LENGTH} characters."
+        )
+    if len(set(password)) < 3:
+        raise AuthValidationError(
+            "Password is too weak; avoid repeating the same character."
         )
     return password
 

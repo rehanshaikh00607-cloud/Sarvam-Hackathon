@@ -98,6 +98,9 @@ export function validateRegistrationInputs(params: {
   if (params.password.length < 10) {
     return "Password must be at least 10 characters long.";
   }
+  if (new Set(params.password).size < 3) {
+    return "Password is too weak; avoid repeating the same character.";
+  }
   if (params.password !== params.confirmPassword) {
     return "Passwords do not match.";
   }

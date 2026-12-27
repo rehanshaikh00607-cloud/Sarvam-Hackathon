@@ -35,6 +35,14 @@ test("validateRegistrationInputs rejects invalid email, short password, and mism
   assert.match(
     validateRegistrationInputs({
       email: "alice@example.com",
+      password: "aaaaaaaaaa",
+      confirmPassword: "aaaaaaaaaa",
+    }) ?? "",
+    /too weak/i
+  );
+  assert.match(
+    validateRegistrationInputs({
+      email: "alice@example.com",
       password: "StrongPassword!123",
       confirmPassword: "DifferentPassword!123",
     }) ?? "",
