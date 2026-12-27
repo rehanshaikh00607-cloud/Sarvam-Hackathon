@@ -240,6 +240,17 @@ class LegacyOwnerParityTests(unittest.TestCase):
         self.assertEqual(st_enabled.status_code, 200)
         self.assertTrue(st_enabled.json()["registration_enabled"])
 
+    def test_legacy_owner_login_before_users_table_initialized(self) -> None:
+        fresh_db = Path(self._tmp_dir.name) / "uninitialized.db"
+        orig = db.DB_PATH
+        db.DB_PATH = fresh_db
+        try:
+            resp = self.client.post("/api/auth/login", json={"password": self.owner_password})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json(), {"authenticated": True})
+        finally:
+            db.DB_PATH = orig
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -347,16 +347,22 @@ def _resolve_unambiguous_owner_row() -> dict[str, Any] | None:
     Returns the row even if inactive so callers can fail closed on inactive owners.
     """
     configured_email = os.environ.get("DOIT_OWNER_EMAIL", "").strip().lower()
-    with get_connection() as conn:
-        if configured_email:
-            rows = conn.execute(
-                "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' AND email = ?",
-                (configured_email,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' ORDER BY id ASC"
-            ).fetchall()
+    try:
+        with get_connection() as conn:
+            if configured_email:
+                rows = conn.execute(
+                    "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' AND email = ?",
+                    (configured_email,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' ORDER BY id ASC"
+                ).fetchall()
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "does not exist" in msg:
+            return None
+        raise
     if len(rows) != 1:
         return None
     return dict(rows[0])
