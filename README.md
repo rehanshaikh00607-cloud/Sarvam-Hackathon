@@ -129,6 +129,119 @@ pg_dump "$DATABASE_URL" -Fc -f doit_pg_pre_migration.dump
 
 - **Rollback:** Migrations run in a single PostgreSQL transaction and roll back automatically on any failure or mismatch. If a rollback is needed *after* completion, **do not** run `pg_restore --clean` directly over a live database with post-migration writes; instead, restore `doit_pg_pre_migration.dump` into a **separate** Neon branch or clean target database, verify row counts/integrity, and perform a controlled `DATABASE_URL` cutover (or revert to the untouched `backend/doit_ai.db` with `DATABASE_URL` unset).
 
+## Multi-User Migration & Verification Runbook
+
+Use `backend.app.services.multiuser_migration_service` to transition an existing single-owner database to the multi-user schema (`users` table, `user_id` ownership columns, per-user constraints, and owner backfill).
+
+### 1. Preconditions & Required Configuration
+
+- **Maintenance window:** Pause concurrent writes/deployments while running the migration.
+- **Keep public signup disabled:** Ensure `DOIT_ALLOW_SIGNUP=false` (default when `DOIT_ENV=production`) until migration and post-migration verification are complete and signup activation is separately authorized.
+- **Database target:** Set `DATABASE_URL` in the environment (or root `.env`) for PostgreSQL (with `sslmode=require`), or omit `--postgres` to target SQLite via `--sqlite-path` / `DOIT_DB_PATH`.
+- **Auth secrets configured:** Ensure `DOIT_SESSION_SECRET` (>= 32 characters) and `DOIT_OWNER_PASSWORD_HASH` are configured. Never commit or print real credentials.
+
+### 2. Owner Identity & Password-Hash Requirements
+
+- When unowned legacy rows (`user_id IS NULL`) exist and `users` has no rows, the migration **fails closed** (`MultiUserMigrationError`) unless both `--owner-email` (`DOIT_OWNER_EMAIL`) and `--owner-password-hash` (`DOIT_OWNER_PASSWORD_HASH`) are provided.
+- `DOIT_OWNER_EMAIL` is normalized to lowercase (max 254 characters).
+- `DOIT_OWNER_PASSWORD_HASH` must be a valid PBKDF2-HMAC-SHA256 hash (`pbkdf2_sha256$<iterations>$<salt>$<digest>`), generated locally via:
+  ```bash
+  .venv/bin/python -m backend.app.services.auth_service
+  ```
+- If a single `users` row already exists and `--owner-email` is provided, it must match that user's email. If multiple `users` exist alongside unowned rows, the migration fails closed as ambiguous.
+
+### 3. PostgreSQL Dry-Run Command (Default)
+
+Dry-run is the default (`execute=False`) and rolls back after inspection without writing any changes:
+
+```bash
+.venv/bin/python -m backend.app.services.multiuser_migration_service \
+  --postgres \
+  --owner-email "owner@example.com" \
+  --owner-password-hash "$DOIT_OWNER_PASSWORD_HASH"
+```
+
+*(If `DOIT_OWNER_EMAIL` and `DOIT_OWNER_PASSWORD_HASH` are already exported or in `.env`, `--owner-email` and `--owner-password-hash` may be omitted.)*
+
+### 4. Interpreting the Dry-Run Output
+
+The CLI prints a summary line:
+
+```text
+backend=postgresql dry_run=True already_migrated=False owner_user_id=None
+```
+
+- `dry_run=True`: Confirms read-only inspection (`conn.rollback()` executed; zero schema or data writes).
+- `already_migrated=False`: Schema upgrade and/or owner backfill is still needed. `already_migrated=True` means `users` exists, all 17 user-owned tables have `user_id`, zero rows have `user_id IS NULL`, and no owner seed is pending.
+- `owner_user_id=None`: Expected on a pre-migration database with zero `users` rows when the owner account will be seeded during `--execute`. If `MultiUserMigrationError` is raised instead, resolve the missing owner email/hash or ambiguous `users` state before proceeding.
+
+### 5. Verified-Backup Gate (Required Before Execution)
+
+Taking and verifying a backup is a **separate prerequisite** from running the migration. `migrate_postgres_to_multiuser(..., execute=True)` refuses to run unless `--backup-verified` is passed.
+
+Before executing on PostgreSQL:
+1. Create a Neon branch snapshot **and/or** a logical dump:
+   ```bash
+   pg_dump "$DATABASE_URL" -Fc -f doit_pg_pre_migration.dump
+   ```
+2. Verify the dump is readable (and test-restore into a separate/disposable target if validating recovery):
+   ```bash
+   pg_restore --list doit_pg_pre_migration.dump >/dev/null
+   ```
+
+*(For SQLite, use `--create-backup` or `--backup-path /path/to/verified.backup.db` with `--execute` instead of `--backup-verified`.)*
+
+### 6. Explicit Execution Command
+
+Only after the dry-run succeeds and the pre-migration backup is verified:
+
+```bash
+.venv/bin/python -m backend.app.services.multiuser_migration_service \
+  --postgres \
+  --owner-email "owner@example.com" \
+  --owner-password-hash "$DOIT_OWNER_PASSWORD_HASH" \
+  --execute \
+  --backup-verified
+```
+
+### 7. Expected Schema & Data Changes
+
+Running with `--execute --backup-verified` inside a single PostgreSQL transaction:
+- Creates `users` (if missing) along with `idx_users_email` and `idx_users_role_active`.
+- Seeds the `owner` account (`role='owner'`, `is_active=1`, `token_version=1`) when `users` is empty and unowned rows or owner credentials are present.
+- Adds `user_id INTEGER REFERENCES users(id) ON DELETE CASCADE` to all 17 user-owned tables (`tasks`, `documents`, `document_execution_receipts`, `email_drafts`, `email_execution_receipts`, `research_records`, `research_execution_receipts`, `calendar_events`, `calendar_execution_receipts`, `agent_workflows`, `reminders`, `agent_memories`, `agent_memory_dismissals`, `proactive_settings`, `dismissed_insights`, `agent_goals`, `missions`), backfills `WHERE user_id IS NULL` with `owner_id`, enforces `NOT NULL`, and creates `idx_<table>_user_id`.
+- Upgrades single-tenant constraints to per-user scope (`uq_proactive_settings_user_id`, `pk_agent_memory_dismissals_user_key`, `pk_dismissed_insights_user_insight`, `uq_reminders_user_idempotency`, `uq_workflow_steps_workflow_idempotency`).
+- Resets `SERIAL` sequences across `users` and all 14 ID-bearing tables via `setval(pg_get_serial_sequence(...))`.
+- Verifies exact before/after row counts across all 21 application tables and zero remaining `NULL` `user_id` values before committing.
+
+### 8. Post-Migration Validation Checklist
+
+After `--execute` exits `0`:
+1. **Owner user row:** Confirm `SELECT id, email, role, is_active, token_version FROM users WHERE role = 'owner';` returns the single active owner row.
+2. **Per-table row counts:** Re-run the dry-run command and confirm `already_migrated=True` and `owner_user_id=<owner_id>`, and verify row counts across all 21 application tables match pre-migration counts.
+3. **Zero `NULL` `user_id` values:** Confirm `COUNT(*) WHERE user_id IS NULL` is `0` on all 17 user-owned tables.
+4. **Foreign-key integrity:** Confirm all `user_id` values reference existing `users(id)` rows and child step tables (`agent_workflow_steps`, `agent_goal_steps`, `mission_steps`) match valid parent records.
+5. **Per-user uniqueness constraints:** Confirm `uq_proactive_settings_user_id`, `pk_agent_memory_dismissals_user_key`, `pk_dismissed_insights_user_insight`, `uq_reminders_user_idempotency`, and `uq_workflow_steps_workflow_idempotency` exist in `pg_constraint`.
+6. **Sequence correctness:** Confirm `nextval` / sequence values for `users` and all ID-bearing tables are `>= MAX(id)`.
+7. **Owner login & session check:** Verify `/api/auth/status` reports `registration_enabled: false`, sign in via `/api/auth/login` with owner credentials, confirm `/api/auth/me` returns the DB-backed owner identity (`id`, `email`, `role: "owner"`), and verify existing workspace records load.
+
+### 9. Rollback Triggers
+
+Initiate rollback immediately if any of the following occur:
+- Row-count mismatch, unexpected `NULL` `user_id` rows, broken foreign keys, missing per-user constraints, or sequence errors.
+- Owner login fails, `/api/auth/me` fails to resolve the owner row, or existing workspace data is missing/inaccessible.
+- Note: Errors raised *during* `migrate_postgres_to_multiuser(..., execute=True)` roll back the PostgreSQL transaction automatically before commit.
+
+### 10. Safe Restoration & Controlled Cutover
+
+- **Never** run `pg_restore --clean` against a live database that may contain post-migration writes.
+- Restore `doit_pg_pre_migration.dump` into a **separate** Neon branch or clean target database (or switch to the pre-migration Neon branch):
+  ```bash
+  pg_restore --no-owner --no-privileges -d "$RESTORE_DATABASE_URL" doit_pg_pre_migration.dump
+  ```
+- Verify table row counts and integrity on the restored target.
+- Perform a controlled `DATABASE_URL` cutover in the hosting environment, restart the single-worker service (`--workers 1`), and re-verify `/health` and owner authentication.
+
 ## Docker Production Deployment
 
 The repository includes a multi-stage `Dockerfile`, `.dockerignore`, `.env.example`, and `docker-compose.yml` that:
