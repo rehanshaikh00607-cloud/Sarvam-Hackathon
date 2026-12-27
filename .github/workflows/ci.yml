@@ -215,6 +215,18 @@ jobs:
                   st, _, _ = req(sens)
                   assert st == 404, f"Expected 404 for {sens}, got {st}"
 
+              # Seed owner row in fresh CI SQLite database for multi-user identity resolution
+              compose(
+                  "exec",
+                  "-T",
+                  "doit-ai",
+                  "python",
+                  "-c",
+                  "import os, sqlite3; c=sqlite3.connect('/data/doit_ai.db'); "
+                  "c.execute(\"INSERT OR IGNORE INTO users (email, display_name, password_hash, role, is_active, token_version, created_at, updated_at) VALUES ('owner@ci.local', 'Owner', ?, 'owner', 1, 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')\", (os.environ['DOIT_OWNER_PASSWORD_HASH'],)); "
+                  "c.commit(); c.close()",
+              )
+
               # Login 1 (active session)
               st, hdrs, _ = req(
                   "/api/auth/login",

@@ -57,10 +57,27 @@ class PostgresLiveIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         db.init_db()
         cls.password = "DisposableCiPgPass!2026"
-        os.environ["DOIT_OWNER_PASSWORD_HASH"] = auth_service.hash_password(
-            cls.password, iterations=100_000
-        )
+        pw_hash = auth_service.hash_password(cls.password, iterations=100_000)
+        os.environ["DOIT_OWNER_PASSWORD_HASH"] = pw_hash
         os.environ["DOIT_SESSION_SECRET"] = "ci-postgres-session-secret-at-least-32-chars"
+        with db.get_connection() as conn:
+            existing = conn.execute(
+                "SELECT id FROM users WHERE role = 'owner' LIMIT 1"
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        email, display_name, password_hash, role,
+                        is_active, token_version, created_at, updated_at
+                    )
+                    VALUES (
+                        'owner@ci.local', 'Owner', ?, 'owner',
+                        1, 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'
+                    )
+                    """,
+                    (pw_hash,),
+                )
         auth_service.reset_login_rate_limits()
         cls.client = TestClient(main.app)
         login_resp = cls.client.post("/api/auth/login", json={"password": cls.password})
