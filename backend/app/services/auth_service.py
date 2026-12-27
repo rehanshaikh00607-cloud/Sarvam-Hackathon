@@ -341,6 +341,27 @@ def get_user_by_id(user_id: int) -> dict[str, Any] | None:
         return _user_public_dict(row)
 
 
+def _resolve_unambiguous_owner_row() -> dict[str, Any] | None:
+    """Return the single database owner row if unambiguous, else None.
+
+    Returns the row even if inactive so callers can fail closed on inactive owners.
+    """
+    configured_email = os.environ.get("DOIT_OWNER_EMAIL", "").strip().lower()
+    with get_connection() as conn:
+        if configured_email:
+            rows = conn.execute(
+                "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' AND email = ?",
+                (configured_email,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, email, display_name, role, is_active, token_version FROM users WHERE role = 'owner' ORDER BY id ASC"
+            ).fetchall()
+    if len(rows) != 1:
+        return None
+    return dict(rows[0])
+
+
 def resolve_session_user_id(session_payload: dict[str, Any] | None) -> int | None:
     """Resolve a verified session payload to an active database users.id, or None.
 
@@ -354,21 +375,11 @@ def resolve_session_user_id(session_payload: dict[str, Any] | None) -> int | Non
         return None
 
     if sub == "owner":
-        configured_email = os.environ.get("DOIT_OWNER_EMAIL", "").strip().lower()
-        with get_connection() as conn:
-            if configured_email:
-                rows = conn.execute(
-                    "SELECT id, is_active FROM users WHERE role = 'owner' AND email = ?",
-                    (configured_email,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT id, is_active FROM users WHERE role = 'owner' ORDER BY id ASC"
-                ).fetchall()
-        if len(rows) != 1:
+        row = _resolve_unambiguous_owner_row()
+        if row is None or not bool(row["is_active"]):
             return None
-        row = rows[0]
-        if not bool(row["is_active"]):
+        ver = session_payload.get("ver")
+        if isinstance(ver, int) and int(row["token_version"]) != ver:
             return None
         return int(row["id"])
 
@@ -393,10 +404,20 @@ def resolve_session_user_id(session_payload: dict[str, Any] | None) -> int | Non
 
 
 def authenticate_owner(password: str) -> str | None:
-    """Verify owner password and return a signed session token, or None if invalid."""
+    """Verify owner password and issue a DB-backed session token when unambiguous."""
     password_hash, secret = require_auth_configured()
     if not verify_password(password, password_hash):
         return None
+    owner_row = _resolve_unambiguous_owner_row()
+    if owner_row is not None:
+        if not bool(owner_row["is_active"]):
+            return None
+        return create_session_token(
+            subject=str(owner_row["id"]),
+            token_version=int(owner_row["token_version"]),
+            role="owner",
+            secret=secret,
+        )
     return create_session_token(secret=secret)
 
 
@@ -497,6 +518,18 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
             require_auth_configured()
         except AuthConfigurationError:
             return None
+        owner_row = _resolve_unambiguous_owner_row()
+        if owner_row is not None:
+            if not bool(owner_row["is_active"]):
+                return None
+            ver = payload.get("ver")
+            if not isinstance(ver, int) or int(owner_row["token_version"]) != ver:
+                return None
+            payload["user_id"] = int(owner_row["id"])
+            payload["role"] = str(owner_row["role"])
+            payload["email"] = str(owner_row["email"])
+            payload["display_name"] = str(owner_row["display_name"])
+            return payload
         payload["user_id"] = None
         return payload
 

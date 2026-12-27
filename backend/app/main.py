@@ -307,6 +307,7 @@ def auth_status(request: Request) -> dict[str, bool]:
     return {
         "authenticated": auth_service.verify_session_token(token) is not None,
         "auth_configured": auth_service.is_auth_configured(),
+        "registration_enabled": auth_service.is_registration_enabled(),
     }
 
 
@@ -471,15 +472,20 @@ def auth_me(request: Request) -> dict[str, Any]:
     """Return the currently authenticated user profile without sensitive fields."""
     user_id = getattr(request.state, "user_id", None)
     if user_id is None:
-        return {
-            "id": None,
-            "email": None,
-            "display_name": "Owner",
-            "role": "owner",
-            "is_active": True,
-        }
+        user_id = auth_service.resolve_session_user_id(getattr(request.state, "session", None))
+    if user_id is None:
+        session = getattr(request.state, "session", None)
+        if isinstance(session, dict) and session.get("sub") == "owner":
+            return {
+                "id": None,
+                "email": None,
+                "display_name": "Owner",
+                "role": "owner",
+                "is_active": True,
+            }
+        raise HTTPException(status_code=401, detail="Authentication required.")
     user = auth_service.get_user_by_id(int(user_id))
-    if user is None:
+    if user is None or not bool(user.get("is_active", True)):
         raise HTTPException(status_code=401, detail="Authentication required.")
     return user
 
@@ -490,6 +496,8 @@ def change_password(
 ) -> dict[str, Any]:
     """Change password for an authenticated user and revoke all prior sessions."""
     user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        user_id = auth_service.resolve_session_user_id(getattr(request.state, "session", None))
     if user_id is None:
         raise HTTPException(
             status_code=400,
@@ -522,6 +530,8 @@ def logout_all_sessions(request: Request, response: Response) -> dict[str, bool]
     if token:
         auth_service.revoke_session_token(token)
     user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        user_id = auth_service.resolve_session_user_id(getattr(request.state, "session", None))
     if user_id is not None:
         auth_service.revoke_all_user_sessions(int(user_id))
     response.delete_cookie(

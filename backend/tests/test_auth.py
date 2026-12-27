@@ -70,7 +70,11 @@ class OwnerAuthenticationTests(unittest.TestCase):
         self.assertEqual(status_resp.status_code, 200)
         self.assertEqual(
             status_resp.json(),
-            {"authenticated": False, "auth_configured": True},
+            {
+                "authenticated": False,
+                "auth_configured": True,
+                "registration_enabled": auth_service.is_registration_enabled(),
+            },
         )
 
     def test_all_workspace_endpoints_require_authentication(self) -> None:
